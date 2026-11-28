@@ -1,0 +1,4 @@
+configuration:
+  auto_update:
+    name: "Automatic integration updates"
+    description: "Automatically keep Iconic Home updated in Home Assistant."

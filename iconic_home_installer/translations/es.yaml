@@ -1,0 +1,4 @@
+configuration:
+  auto_update:
+    name: "Actualizaciones automaticas"
+    description: "Mantiene actualizada automaticamente la integracion Iconic Home."
