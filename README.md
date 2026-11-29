@@ -1,4 +1,4 @@
-# Iconic Home — Official Home Assistant Add-ons (`v1.0.0`)
+# Iconic Home — Official Home Assistant Add-ons (`v1.1.0`)
 
 1-click Home Assistant OS companion add-on repository for **[Iconic Home](https://iconichome.io)**.
 
