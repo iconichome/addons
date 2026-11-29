@@ -1,10 +1,11 @@
 #!/bin/sh
-# Iconic Home Bridge Installer - Official HAOS Add-on Runner (v1.1.0)
+# Iconic Home Bridge & Care Agent - Official HAOS Add-on Runner (Add-on v1.2.0 / Integration v1.1.0)
 set -eu
 
-trap 'echo "[Iconic Home] Stopping installer add-on."; exit 0' TERM INT
+trap 'echo "[Iconic Home] Stopping Bridge & Care Agent add-on."; exit 0' TERM INT
 
 TARGET_VER="1.1.0"
+ADDON_VER="1.2.0"
 
 find_config_dir() {
   for cand in /homeassistant /config; do
@@ -47,11 +48,6 @@ supervisor_post() {
       -H "Content-Type: application/json" \
       -d "$json_body" \
       "http://supervisor/core/api/$api_path" >/dev/null 2>&1 || true
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO- --header="Authorization: Bearer $tok" \
-      --header="Content-Type: application/json" \
-      --post-data="$json_body" \
-      "http://supervisor/core/api/$api_path" >/dev/null 2>&1 || true
   fi
 }
 
@@ -70,7 +66,6 @@ install_if_needed() {
   fi
 
   if [ "$INSTALLED_VER" = "$TARGET_VER" ] && [ -f "$COMP_DIR/integration_diagnostics.py" ]; then
-    echo "[Iconic Home] Integration iconic_home is up to date (v$INSTALLED_VER) in $COMP_DIR."
     return 0
   fi
 
@@ -12334,11 +12329,19 @@ __IH_SHA__
   sleep 2
   echo "[Iconic Home] Triggering Home Assistant Core restart to activate v$TARGET_VER..."
   supervisor_post "services/homeassistant/restart" '{}'
+  sleep 25
 }
 
-echo "[Iconic Home] Bridge Installer v$TARGET_VER started."
+echo "[Iconic Home] Bridge & Care Agent v$ADDON_VER started (integration target v$TARGET_VER)."
+TICK=0
 while true; do
-  install_if_needed || true
-  sleep 21600 &
+  if [ "$((TICK % 60))" -eq 0 ]; then
+    install_if_needed || true
+  fi
+  if command -v python3 >/dev/null 2>&1 && [ -f /care_agent.py ]; then
+    python3 /care_agent.py || true
+  fi
+  TICK="$((TICK + 1))"
+  sleep 60 &
   wait $! || true
 done

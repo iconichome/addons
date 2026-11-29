@@ -2,3 +2,6 @@ configuration:
   auto_update:
     name: "Automatyczne aktualizacje integracji"
     description: "Automatycznie aktualizuj integracje Iconic Home w Home Assistant."
+  auto_heal_bridges:
+    name: "Automatyczna naprawa mostkow LAN"
+    description: "Przywracaj polaczenie lokalnych mostkow (np. Satel Integra, ESPHome, UPnP) przez natywne API Home Assistant po zmianie adresu IP w routerze."

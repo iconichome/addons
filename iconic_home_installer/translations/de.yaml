@@ -2,3 +2,6 @@ configuration:
   auto_update:
     name: "Automatische Integrations-Updates"
     description: "Halt die Iconic Home-Integration automatisch aktuell."
+  auto_heal_bridges:
+    name: "Automatische LAN-Bridge-Wiederherstellung"
+    description: "Stellt lokale Bridges nach DHCP-IP-Aenderungen uber die native Home Assistant API wieder her."

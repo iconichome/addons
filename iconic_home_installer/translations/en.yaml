@@ -2,3 +2,6 @@ configuration:
   auto_update:
     name: "Automatic integration updates"
     description: "Automatically keep Iconic Home updated in Home Assistant."
+  auto_heal_bridges:
+    name: "Automatic LAN bridge recovery"
+    description: "Recover local bridges (e.g. Satel Integra, ESPHome, UPnP) via Home Assistant's native reconfigure/reload API when a router reassigns their IP."
