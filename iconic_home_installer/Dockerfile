@@ -1,7 +1,7 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base:latest
 FROM ${BUILD_FROM}
 
-RUN apk add --no-cache curl jq python3
+RUN apk add --no-cache curl jq python3 py3-aiohttp
 
 COPY care_agent.py /care_agent.py
 COPY run.sh /run.sh

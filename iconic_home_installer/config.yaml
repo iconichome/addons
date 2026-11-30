@@ -1,7 +1,7 @@
 name: "Iconic Home Bridge Installer"
-description: "Installs & updates Iconic Home (iconic_home) and keeps local LAN bridges healthy via Home Assistant Supervisor."
+description: "Installs & updates Iconic Home (iconic_home), heals local LAN bridges, auto-discovers safe LAN devices & syncs room/sensor topology."
 url: "https://github.com/iconichome/addons"
-version: "1.2.0"
+version: "1.3.0"
 slug: "iconic_home_installer"
 init: false
 arch:
@@ -16,6 +16,10 @@ map:
 options:
   auto_update: true
   auto_heal_bridges: true
+  auto_discover_lan: true
+  auto_sync_topology: true
 schema:
   auto_update: bool
   auto_heal_bridges: bool
+  auto_discover_lan: bool
+  auto_sync_topology: bool
