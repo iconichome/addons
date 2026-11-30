@@ -1,11 +1,11 @@
 #!/bin/sh
-# Iconic Home Bridge & Care Agent - Official HAOS Add-on Runner (Add-on v1.4.0 / Integration v1.1.0)
+# Iconic Home Bridge & Care Agent - Official HAOS Add-on Runner (Add-on v1.4.1 / Integration v1.1.0)
 set -eu
 
 trap 'echo "[Iconic Home] Stopping Bridge & Care Agent add-on."; exit 0' TERM INT
 
 TARGET_VER="1.1.0"
-ADDON_VER="1.4.0"
+ADDON_VER="1.4.1"
 
 find_config_dir() {
   for cand in /homeassistant /config; do

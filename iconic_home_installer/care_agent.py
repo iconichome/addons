@@ -97,6 +97,7 @@ def build_signed_connector_headers(private_key_b64: str, path: str, raw_body: by
         "X-HA-Timestamp": str(ts),
         "X-HA-Nonce": nonce,
         "X-HA-Signature": sig,
+        "User-Agent": "HomeAssistant/2026.11 aiohttp/3.11",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
@@ -744,7 +745,7 @@ async def sync_ha_topology_and_collect_telemetry(token: str, cfg_dir: Path, do_s
                     st_val = str(st_obj.get("state") or "")
                     st_attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
                     fname = str(ent.get("name") or st_attrs.get("friendly_name") or ent.get("original_name") or eid).strip()
-                    if len(hints) < 240:
+                    if len(hints) < 120:
                         hints[eid] = {
                             "friendly_name": fname[:120],
                             "area_id": effective_area[:80],
@@ -784,8 +785,12 @@ async def sync_ha_topology_and_collect_telemetry(token: str, cfg_dir: Path, do_s
     return telemetry
 
 
-def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) -> int:
+async def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) -> int:
     if not telemetry:
+        return 0
+    try:
+        import aiohttp  # type: ignore[import-not-found]
+    except Exception:
         return 0
     now = time.time()
     telemetry_hash = hashlib.sha256(json.dumps(telemetry, sort_keys=True).encode("utf-8")).hexdigest()
@@ -797,54 +802,70 @@ def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) -> int
         except Exception:
             pass
 
+    bl_summary = [
+        f"{ld.get('device')}({','.join(ld.get('commands') or [])})"
+        for br in (telemetry.get("broadlink_remotes") or [])
+        for ld in (br.get("learned_devices") or [])
+    ]
+    print(
+        f"[Iconic Home Care] Ecosystem scan: broadlink_targets={bl_summary}, scripts={len(telemetry.get('ha_scripts') or [])}, multi_gang={len(telemetry.get('multi_gang_switches') or [])}",
+        flush=True,
+    )
+
     entries = read_stored_entries(cfg_dir)
     pushed = 0
-    for entry in entries.values():
-        if entry.get("domain") != "iconic_home" or entry.get("disabled_by") is not None:
-            continue
-        edata = entry.get("data") if isinstance(entry.get("data"), dict) else {}
-        store_key = edata.get("store_key")
-        if not isinstance(store_key, str) or not store_key:
-            continue
-        store_path = cfg_dir / ".storage" / store_key
-        if not store_path.is_file():
-            continue
-        try:
-            sdoc = json.loads(store_path.read_text(encoding="utf-8"))
-            state = sdoc.get("data") if isinstance(sdoc, dict) else None
-            if not isinstance(state, dict) or state.get("pairing_state") != "active":
+    async with aiohttp.ClientSession() as session:
+        for entry in entries.values():
+            if entry.get("domain") != "iconic_home" or entry.get("disabled_by") is not None:
                 continue
-            server_url = str(state.get("server_url") or edata.get("server_url") or "").rstrip("/")
-            inst_id = state.get("installation_id")
-            gen = state.get("generation")
-            priv_key = state.get("private_key")
-            if not (server_url and isinstance(inst_id, str) and isinstance(gen, int) and isinstance(priv_key, str)):
+            edata = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+            store_key = edata.get("store_key")
+            if not isinstance(store_key, str) or not store_key:
                 continue
+            store_path = cfg_dir / ".storage" / store_key
+            if not store_path.is_file():
+                continue
+            try:
+                sdoc = json.loads(store_path.read_text(encoding="utf-8"))
+                state = sdoc.get("data") if isinstance(sdoc, dict) else None
+                if not isinstance(state, dict) or state.get("pairing_state") != "active":
+                    continue
+                server_url = str(state.get("server_url") or edata.get("server_url") or "").rstrip("/")
+                inst_id = state.get("installation_id")
+                gen = state.get("generation")
+                priv_key = state.get("private_key")
+                if not (server_url and isinstance(inst_id, str) and isinstance(gen, int) and isinstance(priv_key, str)):
+                    continue
 
-            envelope = {
-                "protocol": "ha-addon-telemetry/1",
-                "request_id": str(uuid.uuid4()),
-                "installation_id": inst_id,
-                "generation": gen,
-                "telemetry": telemetry,
-            }
-            raw_bytes = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
-            headers = build_signed_connector_headers(priv_key, CONNECTOR_STATUS_PATH, raw_bytes)
-            req = urllib.request.Request(
-                f"{server_url}{CONNECTOR_STATUS_PATH}",
-                data=raw_bytes,
-                headers=headers,
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                if resp.status == 200:
-                    pushed += 1
-                    print(
-                        f"[Iconic Home Care] Published signed ecosystem telemetry (Broadlink/eWeLink/Multi-gang) for {inst_id[:8]}…",
-                        flush=True,
-                    )
-        except Exception as exc:
-            print(f"[Iconic Home Care] Telemetry upload notice: {exc}", flush=True)
+                envelope = {
+                    "protocol": "ha-addon-telemetry/1",
+                    "request_id": str(uuid.uuid4()),
+                    "installation_id": inst_id,
+                    "generation": gen,
+                    "telemetry": telemetry,
+                }
+                raw_bytes = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+                headers = build_signed_connector_headers(priv_key, CONNECTOR_STATUS_PATH, raw_bytes)
+                async with session.post(
+                    f"{server_url}{CONNECTOR_STATUS_PATH}",
+                    data=raw_bytes,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    resp_txt = await resp.text()
+                    if resp.status == 200:
+                        pushed += 1
+                        print(
+                            f"[Iconic Home Care] Published signed ecosystem telemetry (Broadlink/eWeLink/Multi-gang) for {inst_id[:8]}…",
+                            flush=True,
+                        )
+                    else:
+                        print(
+                            f"[Iconic Home Care] Telemetry upload HTTP {resp.status} for {inst_id[:8]}…: {resp_txt[:160]}",
+                            flush=True,
+                        )
+            except Exception as exc:
+                print(f"[Iconic Home Care] Telemetry upload notice: {exc}", flush=True)
 
     if pushed > 0:
         try:
@@ -876,7 +897,7 @@ async def run_cycle() -> int:
     try:
         do_sync = opts.get("auto_sync_topology", True) is not False
         telemetry = await sync_ha_topology_and_collect_telemetry(token, cfg_dir, do_sync)
-        push_signed_addon_telemetry(cfg_dir, telemetry)
+        await push_signed_addon_telemetry(cfg_dir, telemetry)
     except Exception as exc:
         print(f"[Iconic Home Care] Topology/telemetry notice: {exc}", flush=True)
 
