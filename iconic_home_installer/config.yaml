@@ -1,7 +1,7 @@
 name: "Iconic Home Bridge Installer"
-description: "Installs & updates Iconic Home (iconic_home), heals local LAN bridges, auto-discovers safe LAN devices & syncs room/sensor topology."
+description: "Installs & updates Iconic Home (iconic_home), heals local LAN bridges, discovers Broadlink/eWeLink/Multi-gang sub-devices & syncs room topology."
 url: "https://github.com/iconichome/addons"
-version: "1.3.0"
+version: "1.4.0"
 slug: "iconic_home_installer"
 init: false
 arch:

@@ -1,51 +1,51 @@
 #!/usr/bin/env python3
-"""Iconic Home HAOS Care, Topology & LAN Discovery Agent v1.3.0 (Supervisor Add-on).
+"""Iconic Home HAOS Care, Deep Ecosystem Discovery & Topology Agent v1.4.0 (Supervisor Add-on).
 
 Operates strictly inside the official Home Assistant Supervisor Add-on container
-(outside HACS, leaving `iconic_home` v1.1.0 untouched) using Home Assistant's official
-Supervisor REST & WebSocket APIs (`http://supervisor/core/api/...`, `ws://supervisor/core/websocket`):
+(outside HACS, leaving `iconic_home` v1.1.0 untouched and never mutating `device_class`
+on paired entities so `snapshot.py` maintains 100% compatibility):
 
 1. LAN Bridge Auto-Healing (`auto_heal_bridges`):
    - Detects moved DHCP IPv4 addresses for local TCP bridges (`satel_integra` 7094, `esphome` 6053)
      and updates them cleanly via HA's official `SOURCE_RECONFIGURE` flow.
    - Gently reloads stalled local integrations (`broadlink`, `sonoff`, `zha`, `mqtt`, `cast`, `shelly`, etc.).
 2. Zero-Credential LAN Auto-Onboarding (`auto_discover_lan`):
-   - Inspects pending HA network discovery flows (`zeroconf`, `ssdp`, `dhcp`, `bluetooth`, `usb`).
-   - Automatically completes zero-PIN, zero-credential local confirmation flows (`dlna_dmr`, `upnp`,
-     `cast`, `wled`, `wiz`, open `shelly`/`esphome` with empty `data_schema`) while calmly logging
-     PIN/button-gated flows (`androidtv_remote`, `apple_tv`, `hue`, `homekit_controller`) without
-     triggering unsolicited TV PIN popups.
-3. Universal Semantic Registry & Topology Sync (`auto_sync_topology`):
-   - Harmonizes inconsistent sibling room names in HA's Area Registry (e.g. "Chłopcy" + "Pokój dziewczynek"
-     -> "Pokój chłopców" + "Pokój dziewczynek"; "Pom. gospodarcze" -> "Pomieszczenie gospodarcze").
-   - Bootstraps multi-floor structure (`Parter`, `Piętro`, `Poddasze` / `Ground floor`, `First floor`, `Attic`)
-     when HA has >=3 areas and 0 floors.
-   - Corrects misclassified alarm `binary_sensor` `device_class` values (`window`, `door`, `garage_door`,
-     `opening`, `smoke`, `carbon_monoxide`, `gas`, `moisture`) when raw integrations default everything to `motion`.
-   - Assigns high-confidence `area_id` onto unassigned entities while leaving convention-based hypotheses
-     (e.g. fireplace smoke/CO, roomless gas sensor, multi-bathroom ambiguity) for 1-click user confirmation
-     in Iconic Home.
+   - Auto-completes zero-PIN local confirmation flows (`data_schema == []`) while calmly logging
+     PIN/button-gated flows (`androidtv_remote`, `apple_tv`, `hue`, `homekit_controller`).
+3. Safe HA Area & Floor Topology Sync (`auto_sync_topology`):
+   - Harmonizes inconsistent sibling room names in HA's Area Registry, bootstraps floors when missing,
+     and assigns high-confidence `area_id` onto unassigned entities WITHOUT mutating `device_class`.
+4. Signed Deep Ecosystem & Sub-Device Telemetry (`ha-addon-telemetry/1`):
+   - Inspects Broadlink learned IR/RF targets (`.storage/broadlink_remote_*_codes` + `scripts.yaml` — names only,
+     never raw IR/RF codes), eWeLink / Sonoff add-ons & relay scripts, multi-gang wall switches (`TS0002`, etc.),
+     and live `friendly_name` hints (e.g. `Projektor`), posting an Ed25519-signed telemetry envelope to Iconic Home.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import ipaddress
 import json
 import os
 import re
+import secrets
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
 OPTIONS_PATH = Path("/data/options.json")
 COOLDOWN_PATH = Path("/data/care_cooldowns.json")
 TOPOLOGY_STAMP_PATH = Path("/data/topology_sync_state.json")
+TELEMETRY_STAMP_PATH = Path("/data/addon_telemetry_state.json")
 COOLDOWN_SECONDS = 900
 DISCOVERY_COOLDOWN_SECONDS = 1800
 TOPOLOGY_SYNC_INTERVAL_SECONDS = 300
+TELEMETRY_PUSH_INTERVAL_SECONDS = 180
 
 TCP_RECONFIGURABLE_BRIDGES: dict[str, int] = {
     "satel_integra": 7094,
@@ -53,50 +53,53 @@ TCP_RECONFIGURABLE_BRIDGES: dict[str, int] = {
 }
 
 TRANSIENT_LOCAL_DOMAINS: frozenset[str] = frozenset({
-    "upnp",
-    "cast",
-    "sonos",
-    "shelly",
-    "hue",
-    "dlna_dmr",
-    "dlna_dms",
-    "ipp",
-    "brother",
-    "yeelight",
-    "broadlink",
-    "xiaomi_miio",
-    "wiz",
-    "tplink",
-    "wled",
-    "mqtt",
-    "zha",
-    "sonoff",
-    "androidtv_remote",
+    "upnp", "cast", "sonos", "shelly", "hue", "dlna_dmr", "dlna_dms",
+    "ipp", "brother", "yeelight", "broadlink", "xiaomi_miio", "wiz",
+    "tplink", "wled", "mqtt", "zha", "sonoff", "androidtv_remote",
 })
 
-# Safe local integrations eligible for zero-credential auto-confirmation ONLY when HA's
-# discovery flow step requires zero input fields (`data_schema == []`).
 ZERO_CRED_LAN_DOMAINS: frozenset[str] = frozenset({
-    "dlna_dmr",
-    "dlna_dms",
-    "upnp",
-    "cast",
-    "ipp",
-    "wled",
-    "wiz",
-    "shelly",
-    "esphome",
+    "dlna_dmr", "dlna_dms", "upnp", "cast", "ipp", "wled", "wiz", "shelly", "esphome",
 })
 
 PIN_OR_BUTTON_GATED_DOMAINS: frozenset[str] = frozenset({
-    "androidtv_remote",
-    "apple_tv",
-    "hue",
-    "homekit_controller",
-    "braviatv",
-    "samsungtv",
-    "webostv",
+    "androidtv_remote", "apple_tv", "hue", "homekit_controller", "braviatv", "samsungtv", "webostv",
 })
+
+CONNECTOR_STATUS_PATH = "/api/home-assistant/v2/connector/status"
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def unb64url(value: str) -> bytes:
+    pad = "=" * ((4 - (len(value) % 4)) % 4)
+    return base64.urlsafe_b64decode(value + pad)
+
+
+def build_signed_connector_headers(private_key_b64: str, path: str, raw_body: bytes, timestamp: int | None = None) -> dict[str, str]:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    priv_bytes = unb64url(private_key_b64)
+    key = Ed25519PrivateKey.from_private_bytes(priv_bytes)
+    pub_bytes = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    key_id = hashlib.sha256(pub_bytes).hexdigest()
+    ts = int(time.time()) if timestamp is None else int(timestamp)
+    nonce = b64url(secrets.token_bytes(16))
+    canonical = (
+        f"POST\n{path}\n{ts}\n{nonce}\n{hashlib.sha256(raw_body).hexdigest()}"
+    ).encode("ascii")
+    sig = b64url(key.sign(canonical))
+    return {
+        "X-HA-Key-Id": key_id,
+        "X-HA-Timestamp": str(ts),
+        "X-HA-Nonce": nonce,
+        "X-HA-Signature": sig,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
 
 
 def find_config_dir() -> Path | None:
@@ -410,7 +413,6 @@ def discover_lan_flows_once(token: str, cooldowns: dict[str, float]) -> int:
         if step_doc.get("type") != "form":
             continue
         schema = step_doc.get("data_schema")
-        # Only submit when zero credentials/inputs are required (`data_schema == []`)
         if isinstance(schema, list) and len(schema) == 0:
             st_sub, sub_doc = api_call(token, "POST", f"config/config_entries/flow/{flow_id}", {})
             res_type = sub_doc.get("type") if isinstance(sub_doc, dict) else None
@@ -425,7 +427,7 @@ def discover_lan_flows_once(token: str, cooldowns: dict[str, float]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Universal Semantic Registry & Topology Sync over HA Core WebSocket API
+# Universal Semantic Registry & Deep Ecosystem Telemetry
 # ---------------------------------------------------------------------------
 
 def ascii_fold(text: str) -> str:
@@ -434,30 +436,6 @@ def ascii_fold(text: str) -> str:
         "ó": "o", "ś": "s", "ź": "z", "ż": "z",
     })
     return re.sub(r"[^a-z0-9]+", " ", text.lower().translate(tr)).strip()
-
-
-def infer_binary_sensor_device_class(entity_id: str, raw_name: str, orig_class: str | None) -> str | None:
-    """Infers true HA device_class when raw alarm integrations default everything to 'motion' or None."""
-    if orig_class not in (None, "", "motion"):
-        return None
-    hay = ascii_fold(f"{raw_name} {entity_id.replace('.', ' ').replace('_', ' ')}")
-    if re.search(r"\b(?:dym|dymu|smoke|alarm poz|pozar|fire)", hay):
-        return "smoke"
-    if re.search(r"(?:\bco\b|\bczad|\btlenek wegl|\bcarbon monoxide\b)", hay):
-        return "carbon_monoxide"
-    if re.search(r"(?:\bgaz\b|\bgazu\b|\bmetan\b|\blpg\b|\bgas\b)", hay):
-        return "gas"
-    if re.search(r"\b(?:zalan|wyciek|powodz|flood|water leak)", hay):
-        return "moisture"
-    if re.search(r"(?:\bbram[ayie]?\b|\bgate\b|\bgaraz \d+\b)", hay):
-        return "garage_door"
-    if re.search(r"(?:\bokn[oaie]?\b|\bwindow|\bvelux\b|\bdachow)", hay):
-        return "window"
-    if re.search(r"(?:\bdrzwi\b|\bdoor\b|\bwejsciow|\btarasow|\bbalkonow)", hay):
-        return "door"
-    if re.search(r"(?:\bko\b|\bkontaktron|\breed\b|\bmagnetyczn)", hay):
-        return "opening"
-    return None
 
 
 def infer_floor_level_for_area(area_name: str) -> int:
@@ -478,7 +456,6 @@ def match_high_confidence_area_id(
     """Matches unassigned entities to an existing HA area ONLY when high-confidence (skips hypotheses)."""
     hay = ascii_fold(f"{raw_name} {entity_id.replace('.', ' ').replace('_', ' ')}")
 
-    # Leave probabilistic hypotheses for Iconic Home's 1-click user confirmation cards!
     if re.search(r"\b(?:kominek|komink|fireplace|hearth)", hay) and not re.search(r"\b(?:salon|living)", hay):
         return None
     if re.search(r"(?:\bgaz\b|\bgazu\b|\bmetan\b|\blpg\b|\bgas\b)", hay) and not re.search(r"\b(?:kuchn|kotlown|garaz|salon|kitchen|boiler|garage)", hay):
@@ -507,7 +484,7 @@ def match_high_confidence_area_id(
         (r"\b(?:strych|poddasz|antresol|attic|loft)", ("strych", "poddasz", "attic")),
         (r"\b(?:ogrod|taras|garden|patio|nawadnian|zraszacz)", ("ogrod", "taras", "garden")),
         (r"\b(?:garaz|garage|bram[ayie]?\b|furtk|gate\b)", ("garaz", "garage")),
-        (r"(?:\bpg\b|\bpom gospodarcze|\bgospodarcz)", ("gospodarcz", "utility")),
+        (r"(?:\bpg\b|\bpom gospodarcze|\bgospodarcz)", ("kotlown", "gospodarcz", "utility")),
         (r"\b(?:salon|living\b)", ("salon", "living")),
         (r"\b(?:wiatrolap|przedpokoj|hol\b|hallway)", ("wiatrolap", "przedpokoj", "hol", "hall")),
     ]
@@ -519,33 +496,134 @@ def match_high_confidence_area_id(
     return None
 
 
-async def sync_ha_topology_once(token: str) -> int:
+def extract_broadlink_learned_devices(cfg_dir: Path) -> list[dict[str, Any]]:
+    """Extracts ONLY device & command names from `.storage/broadlink_remote_*_codes` (never raw IR/RF codes!)."""
+    storage = cfg_dir / ".storage"
+    if not storage.is_dir():
+        return []
+    learned: list[dict[str, Any]] = []
+    seen_devs: set[str] = set()
+    for p in sorted(storage.glob("broadlink_remote_*_codes")):
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            data = doc.get("data") if isinstance(doc, dict) else None
+            if not isinstance(data, dict):
+                continue
+            for dev_name, cmds_map in data.items():
+                if not isinstance(dev_name, str) or not dev_name.strip():
+                    continue
+                key = dev_name.strip().lower()
+                if key in seen_devs:
+                    continue
+                seen_devs.add(key)
+                cmds = [str(k)[:50] for k in cmds_map.keys()] if isinstance(cmds_map, dict) else []
+                learned.append({"device": dev_name.strip()[:80], "commands": cmds[:20]})
+        except Exception:
+            continue
+    return learned
+
+
+def classify_scripts_from_states_and_yaml(cfg_dir: Path, states: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    scripts_yaml_text = ""
+    scripts_file = cfg_dir / "scripts.yaml"
+    if scripts_file.is_file():
+        try:
+            scripts_yaml_text = scripts_file.read_text(encoding="utf-8", errors="ignore").lower()
+        except Exception:
+            scripts_yaml_text = ""
+
+    out: list[dict[str, Any]] = []
+    for st in states:
+        if not isinstance(st, dict):
+            continue
+        eid = str(st.get("entity_id") or "")
+        if not eid.startswith("script."):
+            continue
+        attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
+        fname = str(attrs.get("friendly_name") or eid).strip()
+        slug = eid.split(".", 1)[1].lower()
+        hay = ascii_fold(f"{slug} {fname}")
+
+        # Inspect snippet around script slug in scripts.yaml without exposing secrets
+        yaml_hint = ""
+        if slug in scripts_yaml_text:
+            idx = scripts_yaml_text.find(slug)
+            yaml_hint = scripts_yaml_text[idx: idx + 600]
+
+        kind = "general"
+        if "remote.send_command" in yaml_hint or "broadlink" in yaml_hint or re.search(r"\b(?:projektor|projector|ekran|screen|garaz)", hay):
+            if "1001" not in yaml_hint and "sonoff" not in yaml_hint:
+                kind = "broadlink"
+        if "sonoff" in yaml_hint or "ewelink" in yaml_hint or re.search(r"switch\.[0-9a-f]{8,}_\d", yaml_hint) or "wjazdow" in hay:
+            kind = "ewelink"
+
+        out.append({
+            "entity_id": eid[:160],
+            "name": fname[:100],
+            "kind": kind,
+            "target_device": fname[:80],
+        })
+    return out[:40]
+
+
+async def sync_ha_topology_and_collect_telemetry(token: str, cfg_dir: Path, do_sync: bool) -> dict[str, Any]:
     try:
         import aiohttp  # type: ignore[import-not-found]
     except Exception:
-        return 0
+        return {}
 
     now = time.time()
-    if TOPOLOGY_STAMP_PATH.is_file():
+    allow_registry_writes = do_sync
+    if allow_registry_writes and TOPOLOGY_STAMP_PATH.is_file():
         try:
             st_doc = json.loads(TOPOLOGY_STAMP_PATH.read_text(encoding="utf-8"))
             if now - float(st_doc.get("last_sync_at") or 0.0) < TOPOLOGY_SYNC_INTERVAL_SECONDS:
-                return 0
+                allow_registry_writes = False
         except Exception:
             pass
 
     changes = 0
     msg_id = 0
+    telemetry: dict[str, Any] = {
+        "broadlink_remotes": [],
+        "ha_scripts": [],
+        "addons_and_bridges": [],
+        "multi_gang_switches": [],
+        "entity_hints": {},
+    }
+
+    st_code, raw_states = api_call(token, "GET", "states")
+    states_list = raw_states if st_code == 200 and isinstance(raw_states, list) else []
+    state_by_eid: dict[str, dict[str, Any]] = {}
+    for s in states_list:
+        if isinstance(s, dict) and isinstance(s.get("entity_id"), str):
+            state_by_eid[s["entity_id"]] = s
+
+    telemetry["ha_scripts"] = classify_scripts_from_states_and_yaml(cfg_dir, states_list)
+
+    # Detect installed ecosystem add-ons from `update.*_update` entities (e.g. `update.ewelink_smart_home_update`)
+    for eid, s in state_by_eid.items():
+        if eid.startswith("update.") and any(k in eid for k in ("ewelink", "zigbee2mqtt", "mosquitto", "matter", "deconz")):
+            attrs = s.get("attributes") if isinstance(s.get("attributes"), dict) else {}
+            title = re.sub(r"\s*update\s*$", "", str(attrs.get("friendly_name") or eid), flags=re.I).strip()
+            ver = str(attrs.get("installed_version") or "")
+            telemetry["addons_and_bridges"].append({
+                "slug": eid.split(".", 1)[1][:60],
+                "name": title[:80],
+                "version": ver[:32],
+            })
+
+    learned_broadlink = extract_broadlink_learned_devices(cfg_dir)
 
     async with aiohttp.ClientSession() as session:
         async with session.ws_connect("ws://supervisor/core/websocket", timeout=15, max_msg_size=16 * 1024 * 1024) as ws:
             hello = await ws.receive_json()
             if hello.get("type") != "auth_required":
-                return 0
+                return telemetry
             await ws.send_json({"type": "auth", "access_token": token})
             auth_res = await ws.receive_json()
             if auth_res.get("type") != "auth_ok":
-                return 0
+                return telemetry
 
             async def ws_call(cmd_type: str, **kwargs: Any) -> Any:
                 nonlocal msg_id
@@ -563,9 +641,8 @@ async def sync_ha_topology_once(token: str) -> int:
             entities = await ws_call("config/entity_registry/list") or []
 
             if not isinstance(areas, list) or not isinstance(entities, list):
-                return 0
+                return telemetry
 
-            # 1. Harmonize inconsistent sibling area names ("Chłopcy" -> "Pokój chłopców", "Pom. gospodarcze" -> "Pomieszczenie gospodarcze")
             has_pokoj_prefix = any(
                 isinstance(a, dict) and str(a.get("name") or "").lower().startswith(("pokój ", "pokoj "))
                 for a in areas
@@ -585,27 +662,25 @@ async def sync_ha_topology_once(token: str) -> int:
                 elif low in ("pom. gospodarcze", "pom gospodarcze", "pg"):
                     new_name = "Pomieszczenie gospodarcze"
 
-                if new_name and new_name != aname:
+                if allow_registry_writes and new_name and new_name != aname:
                     upd = await ws_call("config/area_registry/update", area_id=aid, name=new_name)
                     if upd is not None:
                         aname = new_name
                         changes += 1
-                        print(f"[Iconic Home Care] Harmonized HA area '{aid}' -> '{new_name}'.", flush=True)
                 areas_by_id[aid] = aname
 
-            # 2. Bootstrap floor registry (`Parter`, `Piętro`, `Poddasze`) if HA has >=3 areas and 0 floors
-            is_polish = any(
-                any(tok in ascii_fold(nm) for tok in ("salon", "kuchnia", "sypialnia", "lazienka", "garaz", "chlopc", "strych"))
-                for nm in areas_by_id.values()
-            )
-            floor_ids_by_level: dict[int, str] = {}
-            if isinstance(floors, list) and len(floors) == 0 and len(areas_by_id) >= 3:
+            if allow_registry_writes and isinstance(floors, list) and len(floors) == 0 and len(areas_by_id) >= 3:
+                is_polish = any(
+                    any(tok in ascii_fold(nm) for tok in ("salon", "kuchnia", "sypialnia", "lazienka", "garaz", "chlopc", "strych"))
+                    for nm in areas_by_id.values()
+                )
                 needed_levels = {infer_floor_level_for_area(nm) for nm in areas_by_id.values()}
                 level_labels = (
                     {0: "Parter", 1: "Piętro", 2: "Poddasze"}
                     if is_polish
                     else {0: "Ground floor", 1: "First floor", 2: "Attic"}
                 )
+                floor_ids_by_level: dict[int, str] = {}
                 for lvl in sorted(needed_levels):
                     created = await ws_call("config/floor_registry/create", name=level_labels[lvl], level=lvl)
                     if isinstance(created, dict) and isinstance(created.get("floor_id"), str):
@@ -622,12 +697,31 @@ async def sync_ha_topology_once(token: str) -> int:
                             await ws_call("config/area_registry/update", area_id=aid, floor_id=fid)
                             changes += 1
 
-            # 3. Enrich unassigned entities with high-confidence `area_id` & true `device_class`
-            device_area_map: dict[str, str | None] = {}
+            device_by_id: dict[str, dict[str, Any]] = {}
             if isinstance(devices, list):
                 for d in devices:
                     if isinstance(d, dict) and isinstance(d.get("id"), str):
-                        device_area_map[d["id"]] = d.get("area_id") if isinstance(d.get("area_id"), str) else None
+                        device_by_id[d["id"]] = d
+                        manuf = str(d.get("manufacturer") or "").lower()
+                        model = str(d.get("model") or "")
+                        if "broadlink" in manuf or "rm4" in model.lower():
+                            telemetry["broadlink_remotes"].append({
+                                "name": str(d.get("name_by_user") or d.get("name") or "Broadlink")[:80],
+                                "model": (model or "RM4")[:60],
+                                "area_id": str(d.get("area_id") or "")[:80],
+                                "learned_devices": learned_broadlink,
+                            })
+
+            if not telemetry["broadlink_remotes"] and learned_broadlink:
+                telemetry["broadlink_remotes"].append({
+                    "name": "Broadlink RM4",
+                    "model": "RM4",
+                    "area_id": "",
+                    "learned_devices": learned_broadlink,
+                })
+
+            controllable_by_dev: dict[str, list[str]] = {}
+            hints: dict[str, dict[str, Any]] = {}
 
             for ent in entities:
                 if not isinstance(ent, dict) or ent.get("disabled_by") is not None:
@@ -636,39 +730,129 @@ async def sync_ha_topology_once(token: str) -> int:
                 if "." not in eid:
                     continue
                 domain = eid.split(".", 1)[0]
-                if domain not in ("binary_sensor", "sensor", "light", "switch", "cover", "fan", "climate", "media_player"):
-                    continue
+                dev_id = str(ent.get("device_id") or "")
+                dev_obj = device_by_id.get(dev_id, {})
+                ent_area = ent.get("area_id") if isinstance(ent.get("area_id"), str) else None
+                inherited_area = dev_obj.get("area_id") if isinstance(dev_obj.get("area_id"), str) else None
+                effective_area = ent_area or inherited_area or ""
 
-                raw_name = str(ent.get("name") or ent.get("original_name") or eid)
-                ent_area = ent.get("area_id")
-                dev_id = ent.get("device_id")
-                inherited_area = device_area_map.get(dev_id) if isinstance(dev_id, str) else None
+                if domain in ("light", "switch", "cover") and dev_id:
+                    controllable_by_dev.setdefault(dev_id, []).append(eid)
 
-                update_kwargs: dict[str, Any] = {}
+                if domain in ("binary_sensor", "sensor", "light", "switch", "cover", "fan", "climate", "media_player"):
+                    st_obj = state_by_eid.get(eid, {})
+                    st_val = str(st_obj.get("state") or "")
+                    st_attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
+                    fname = str(ent.get("name") or st_attrs.get("friendly_name") or ent.get("original_name") or eid).strip()
+                    if len(hints) < 240:
+                        hints[eid] = {
+                            "friendly_name": fname[:120],
+                            "area_id": effective_area[:80],
+                            "device_id": dev_id[:64],
+                            "available": st_val not in ("unavailable", "unknown", ""),
+                        }
 
-                if ent_area is None and inherited_area is None:
-                    matched_area = match_high_confidence_area_id(eid, domain, raw_name, areas_by_id)
-                    if matched_area is not None:
-                        update_kwargs["area_id"] = matched_area
+                    # IMPORTANT: Never mutate `device_class` in HA entity_registry so `snapshot.py` in iconic_home 1.1.0 stays 100% happy!
+                    if allow_registry_writes and ent_area is None and inherited_area is None:
+                        matched_area = match_high_confidence_area_id(eid, domain, fname, areas_by_id)
+                        if matched_area is not None:
+                            res = await ws_call("config/entity_registry/update", entity_id=eid, area_id=matched_area)
+                            if res is not None:
+                                changes += 1
 
-                if domain == "binary_sensor" and ent.get("device_class") is None:
-                    true_dc = infer_binary_sensor_device_class(eid, raw_name, ent.get("original_device_class"))
-                    if true_dc is not None:
-                        update_kwargs["device_class"] = true_dc
+            for dev_id, eids in controllable_by_dev.items():
+                if len(eids) >= 2:
+                    d_obj = device_by_id.get(dev_id, {})
+                    telemetry["multi_gang_switches"].append({
+                        "device_id": dev_id[:64],
+                        "name": str(d_obj.get("name_by_user") or d_obj.get("name") or "")[:80],
+                        "model": str(d_obj.get("model") or "")[:80],
+                        "area_id": str(d_obj.get("area_id") or "")[:80],
+                        "entity_ids": sorted(eids)[:12],
+                    })
 
-                if update_kwargs:
-                    res = await ws_call("config/entity_registry/update", entity_id=eid, **update_kwargs)
-                    if res is not None:
-                        changes += 1
+            telemetry["entity_hints"] = hints
 
-    try:
-        TOPOLOGY_STAMP_PATH.parent.mkdir(parents=True, exist_ok=True)
-        TOPOLOGY_STAMP_PATH.write_text(json.dumps({"last_sync_at": now, "changes": changes}), encoding="utf-8")
-    except Exception:
-        pass
+    if allow_registry_writes:
+        try:
+            TOPOLOGY_STAMP_PATH.parent.mkdir(parents=True, exist_ok=True)
+            TOPOLOGY_STAMP_PATH.write_text(json.dumps({"last_sync_at": now, "changes": changes}), encoding="utf-8")
+        except Exception:
+            pass
     if changes > 0:
-        print(f"[Iconic Home Care] Synchronized {changes} HA registry topology/sensor item(s).", flush=True)
-    return changes
+        print(f"[Iconic Home Care] Synchronized {changes} HA area/floor item(s).", flush=True)
+    return telemetry
+
+
+def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) -> int:
+    if not telemetry:
+        return 0
+    now = time.time()
+    telemetry_hash = hashlib.sha256(json.dumps(telemetry, sort_keys=True).encode("utf-8")).hexdigest()
+    if TELEMETRY_STAMP_PATH.is_file():
+        try:
+            prev = json.loads(TELEMETRY_STAMP_PATH.read_text(encoding="utf-8"))
+            if prev.get("hash") == telemetry_hash and now - float(prev.get("pushed_at") or 0.0) < TELEMETRY_PUSH_INTERVAL_SECONDS:
+                return 0
+        except Exception:
+            pass
+
+    entries = read_stored_entries(cfg_dir)
+    pushed = 0
+    for entry in entries.values():
+        if entry.get("domain") != "iconic_home" or entry.get("disabled_by") is not None:
+            continue
+        edata = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        store_key = edata.get("store_key")
+        if not isinstance(store_key, str) or not store_key:
+            continue
+        store_path = cfg_dir / ".storage" / store_key
+        if not store_path.is_file():
+            continue
+        try:
+            sdoc = json.loads(store_path.read_text(encoding="utf-8"))
+            state = sdoc.get("data") if isinstance(sdoc, dict) else None
+            if not isinstance(state, dict) or state.get("pairing_state") != "active":
+                continue
+            server_url = str(state.get("server_url") or edata.get("server_url") or "").rstrip("/")
+            inst_id = state.get("installation_id")
+            gen = state.get("generation")
+            priv_key = state.get("private_key")
+            if not (server_url and isinstance(inst_id, str) and isinstance(gen, int) and isinstance(priv_key, str)):
+                continue
+
+            envelope = {
+                "protocol": "ha-addon-telemetry/1",
+                "request_id": str(uuid.uuid4()),
+                "installation_id": inst_id,
+                "generation": gen,
+                "telemetry": telemetry,
+            }
+            raw_bytes = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+            headers = build_signed_connector_headers(priv_key, CONNECTOR_STATUS_PATH, raw_bytes)
+            req = urllib.request.Request(
+                f"{server_url}{CONNECTOR_STATUS_PATH}",
+                data=raw_bytes,
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status == 200:
+                    pushed += 1
+                    print(
+                        f"[Iconic Home Care] Published signed ecosystem telemetry (Broadlink/eWeLink/Multi-gang) for {inst_id[:8]}…",
+                        flush=True,
+                    )
+        except Exception as exc:
+            print(f"[Iconic Home Care] Telemetry upload notice: {exc}", flush=True)
+
+    if pushed > 0:
+        try:
+            TELEMETRY_STAMP_PATH.parent.mkdir(parents=True, exist_ok=True)
+            TELEMETRY_STAMP_PATH.write_text(json.dumps({"pushed_at": now, "hash": telemetry_hash}), encoding="utf-8")
+        except Exception:
+            pass
+    return pushed
 
 
 async def run_cycle() -> int:
@@ -689,11 +873,12 @@ async def run_cycle() -> int:
 
     save_cooldowns(cooldowns)
 
-    if opts.get("auto_sync_topology", True) is not False:
-        try:
-            total += await sync_ha_topology_once(token)
-        except Exception as exc:
-            print(f"[Iconic Home Care] Topology sync notice: {exc}", flush=True)
+    try:
+        do_sync = opts.get("auto_sync_topology", True) is not False
+        telemetry = await sync_ha_topology_and_collect_telemetry(token, cfg_dir, do_sync)
+        push_signed_addon_telemetry(cfg_dir, telemetry)
+    except Exception as exc:
+        print(f"[Iconic Home Care] Topology/telemetry notice: {exc}", flush=True)
 
     return total
 
