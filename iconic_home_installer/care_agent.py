@@ -23,6 +23,10 @@ on paired entities so `snapshot.py` maintains 100% compatibility):
 from __future__ import annotations
 
 import asyncio
+try:
+    import aiohttp  # type: ignore[import-not-found]
+except Exception:
+    aiohttp = None  # type: ignore[assignment]
 import base64
 import hashlib
 import ipaddress
@@ -841,6 +845,8 @@ async def push_signed_addon_telemetry(token: str, cfg_dir: Path, telemetry: dict
 
                 envelope = {
                     "protocol": "ha-addon-telemetry/1",
+                    "addon_version": "1.6.1",
+                    "supports_permit_join": True,
                     "request_id": str(uuid.uuid4()),
                     "installation_id": inst_id,
                     "generation": gen,
@@ -1008,7 +1014,7 @@ async def poll_fast_directives_once(
 
             envelope: dict[str, Any] = {
                 "protocol": "ha-addon-directive-poll/1",
-                "addon_version": "1.6.0",
+                "addon_version": "1.6.1",
                 "supports_permit_join": True,
                 "request_id": str(uuid.uuid4()),
                 "installation_id": inst_id,
@@ -1051,7 +1057,7 @@ async def poll_fast_directives_once(
                         # Immediately confirm back to Hub so UI turns green in < 1s!
                         ack_env = {
                             "protocol": "ha-addon-directive-poll/1",
-                            "addon_version": "1.6.0",
+                            "addon_version": "1.6.1",
                             "supports_permit_join": True,
                             "request_id": str(uuid.uuid4()),
                             "installation_id": inst_id,
@@ -1075,8 +1081,8 @@ async def poll_fast_directives_once(
                             await _ack_resp.read()
                         watch["dirty_ack"] = False
                         watch["ack_directive_id"] = None
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[Iconic Home Care] Fast directive channel notice: {exc}", flush=True)
 
     return triggered_telemetry_refresh
 
