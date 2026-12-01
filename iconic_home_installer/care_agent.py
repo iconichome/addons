@@ -862,24 +862,11 @@ async def push_signed_addon_telemetry(token: str, cfg_dir: Path, telemetry: dict
                         except Exception:
                             rdoc = {}
                         directive = rdoc.get("directive") if isinstance(rdoc, dict) else None
+                        if not isinstance(directive, dict) and isinstance(rdoc.get("data"), dict):
+                            directive = rdoc["data"].get("directive")
                         if isinstance(directive, dict) and directive.get("permit_join") is True:
-                            dur = max(60, min(254, int(directive.get("permit_join_seconds") or 180)))
-                            try:
-                                api_call(token, "POST", "services/zha/permit", {"duration": dur})
-                            except Exception:
-                                pass
-                            try:
-                                api_call(token, "POST", "services/switch/turn_on", {"entity_id": "switch.zigbee2mqtt_bridge_permit_join"})
-                            except Exception:
-                                pass
-                            try:
-                                api_call(token, "POST", "services/mqtt/publish", {
-                                    "topic": "zigbee2mqtt/bridge/request/permit_join",
-                                    "payload": json.dumps({"value": True, "time": dur}),
-                                })
-                            except Exception:
-                                pass
-                            print(f"[Iconic Home Care] Executed Zigbee permit_join ({dur}s) on ZHA / Zigbee2MQTT.", flush=True)
+                            dur = max(60, min(254, int(directive.get("permit_join_seconds") or 240)))
+                            execute_permit_join_on_ha(token, dur)
                     else:
                         print(
                             f"[Iconic Home Care] Telemetry upload HTTP {resp.status} for {inst_id[:8]}…: {resp_txt[:160]}",
@@ -895,6 +882,203 @@ async def push_signed_addon_telemetry(token: str, cfg_dir: Path, telemetry: dict
         except Exception:
             pass
     return pushed
+
+
+def snapshot_ha_lights(token: str) -> tuple[set[str], set[str], dict[str, dict[str, str]]]:
+    all_ids: set[str] = set()
+    unavail_ids: set[str] = set()
+    meta: dict[str, dict[str, str]] = {}
+    try:
+        st, states = api_call(token, "GET", "states")
+        if st == 200 and isinstance(states, list):
+            for item in states:
+                if not isinstance(item, dict):
+                    continue
+                eid = str(item.get("entity_id") or "")
+                if not eid.startswith("light."):
+                    continue
+                sval = str(item.get("state") or "").lower()
+                attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+                fn = str(attrs.get("friendly_name") or eid)[:100]
+                all_ids.add(eid)
+                if sval in ("unavailable", "unknown", ""):
+                    unavail_ids.add(eid)
+                meta[eid] = {"state": sval, "name": fn}
+    except Exception:
+        pass
+    return all_ids, unavail_ids, meta
+
+
+def execute_permit_join_on_ha(token: str, duration: int) -> bool:
+    dur = max(60, min(254, int(duration or 240)))
+    zha_ok = False
+    try:
+        st_zha, _ = api_call(token, "POST", "services/zha/permit", {"duration": dur})
+        zha_ok = st_zha in (200, 201)
+    except Exception:
+        zha_ok = False
+
+    # Also open Zigbee2MQTT permit_join ONLY if Z2M bridge is currently online
+    try:
+        st_sw, sw_state = api_call(token, "GET", "states/switch.zigbee2mqtt_bridge_permit_join")
+        if st_sw == 200 and isinstance(sw_state, dict) and str(sw_state.get("state") or "") not in ("unavailable", "unknown"):
+            api_call(token, "POST", "services/switch/turn_on", {"entity_id": "switch.zigbee2mqtt_bridge_permit_join"})
+            api_call(token, "POST", "services/mqtt/publish", {
+                "topic": "zigbee2mqtt/bridge/request/permit_join",
+                "payload": json.dumps({"value": True, "time": dur}),
+            })
+            zha_ok = True
+    except Exception:
+        pass
+
+    print(f"[Iconic Home Care] Executed Zigbee permit_join ({dur}s) -> zha_ok={zha_ok}.", flush=True)
+    return zha_ok
+
+
+async def poll_fast_directives_once(
+    token: str,
+    cfg_dir: Path,
+    session: Any,
+    watch: dict[str, Any],
+) -> bool:
+    now = time.time()
+    triggered_telemetry_refresh = False
+
+    # If inside an active pairing window, check local HA /api/states for newly joined or newly awakened lights!
+    if float(watch.get("active_until") or 0.0) > now:
+        cur_all, _cur_unavail, cur_meta = snapshot_ha_lights(token)
+        base_all: set[str] = watch.get("base_all") or set()
+        base_unavail: set[str] = watch.get("base_unavail") or set()
+        joined_map: dict[str, dict[str, Any]] = watch.get("joined_map") or {}
+
+        for eid in cur_all:
+            info = cur_meta.get(eid, {})
+            sval = info.get("state", "unavailable")
+            if sval in ("unavailable", "unknown", ""):
+                continue
+            is_brand_new = eid not in base_all
+            is_reawakened = eid in base_unavail
+            if (is_brand_new or is_reawakened) and eid not in joined_map:
+                joined_map[eid] = {
+                    "entity_id": eid,
+                    "name": info.get("name") or eid,
+                    "state": sval,
+                    "reawakened": is_reawakened,
+                    "detected_at": int(now),
+                }
+                print(
+                    f"[Iconic Home Care] Zigbee light joined/awakened: {eid} ({info.get('name')}, state={sval}, reawakened={is_reawakened})!",
+                    flush=True,
+                )
+                watch["dirty_ack"] = True
+                triggered_telemetry_refresh = True
+        watch["joined_map"] = joined_map
+
+    entries = read_stored_entries(cfg_dir)
+    for entry in entries.values():
+        if entry.get("domain") != "iconic_home" or entry.get("disabled_by") is not None:
+            continue
+        edata = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        store_key = edata.get("store_key")
+        if not isinstance(store_key, str) or not store_key:
+            continue
+        store_path = cfg_dir / ".storage" / store_key
+        if not store_path.is_file():
+            continue
+        try:
+            sdoc = json.loads(store_path.read_text(encoding="utf-8"))
+            state = sdoc.get("data") if isinstance(sdoc, dict) else None
+            if not isinstance(state, dict) or state.get("pairing_state") != "active":
+                continue
+            server_url = str(state.get("server_url") or edata.get("server_url") or "").rstrip("/")
+            inst_id = state.get("installation_id")
+            gen = state.get("generation")
+            priv_key = state.get("private_key")
+            if not (server_url and isinstance(inst_id, str) and isinstance(gen, int) and isinstance(priv_key, str)):
+                continue
+
+            pj_status = None
+            if float(watch.get("active_until") or 0.0) > now or watch.get("dirty_ack"):
+                pj_status = {
+                    "opened_at": int(watch.get("opened_at") or now),
+                    "active_until": int(watch.get("active_until") or 0),
+                    "zha_ok": bool(watch.get("zha_ok", False)),
+                    "joined_lights": list((watch.get("joined_map") or {}).values())[:16],
+                }
+
+            envelope: dict[str, Any] = {
+                "protocol": "ha-addon-directive-poll/1",
+                "addon_version": "1.6.0",
+                "supports_permit_join": True,
+                "request_id": str(uuid.uuid4()),
+                "installation_id": inst_id,
+                "generation": gen,
+            }
+            if pj_status is not None:
+                envelope["permit_join_status"] = pj_status
+            if watch.get("ack_directive_id"):
+                envelope["ack_directive_id"] = str(watch["ack_directive_id"])
+
+            raw_bytes = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+            headers = build_signed_connector_headers(priv_key, CONNECTOR_STATUS_PATH, raw_bytes)
+            async with session.post(
+                f"{server_url}{CONNECTOR_STATUS_PATH}",
+                data=raw_bytes,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=8),
+            ) as resp:
+                resp_txt = await resp.text()
+                watch["dirty_ack"] = False
+                watch["ack_directive_id"] = None
+                if resp.status == 200:
+                    rdoc = json.loads(resp_txt) if resp_txt else {}
+                    directive = rdoc.get("directive") if isinstance(rdoc, dict) else None
+                    if not isinstance(directive, dict) and isinstance(rdoc.get("data"), dict):
+                        directive = rdoc["data"].get("directive")
+                    if isinstance(directive, dict) and directive.get("permit_join") is True:
+                        dur = max(60, min(254, int(directive.get("permit_join_seconds") or 240)))
+                        base_all, base_unavail, _ = snapshot_ha_lights(token)
+                        zha_ok = execute_permit_join_on_ha(token, dur)
+                        opened_ts = time.time()
+                        watch["opened_at"] = opened_ts
+                        watch["active_until"] = opened_ts + dur
+                        watch["zha_ok"] = zha_ok
+                        watch["base_all"] = base_all
+                        watch["base_unavail"] = base_unavail
+                        watch["joined_map"] = {}
+                        watch["ack_directive_id"] = str(directive.get("id") or "")
+                        watch["dirty_ack"] = True
+                        # Immediately confirm back to Hub so UI turns green in < 1s!
+                        ack_env = {
+                            "protocol": "ha-addon-directive-poll/1",
+                            "addon_version": "1.6.0",
+                            "supports_permit_join": True,
+                            "request_id": str(uuid.uuid4()),
+                            "installation_id": inst_id,
+                            "generation": gen,
+                            "ack_directive_id": watch["ack_directive_id"],
+                            "permit_join_status": {
+                                "opened_at": int(opened_ts),
+                                "active_until": int(opened_ts + dur),
+                                "zha_ok": zha_ok,
+                                "joined_lights": [],
+                            },
+                        }
+                        ack_bytes = json.dumps(ack_env, separators=(",", ":")).encode("utf-8")
+                        ack_headers = build_signed_connector_headers(priv_key, CONNECTOR_STATUS_PATH, ack_bytes)
+                        async with session.post(
+                            f"{server_url}{CONNECTOR_STATUS_PATH}",
+                            data=ack_bytes,
+                            headers=ack_headers,
+                            timeout=aiohttp.ClientTimeout(total=8),
+                        ) as _ack_resp:
+                            await _ack_resp.read()
+                        watch["dirty_ack"] = False
+                        watch["ack_directive_id"] = None
+        except Exception:
+            pass
+
+    return triggered_telemetry_refresh
 
 
 async def run_cycle() -> int:
@@ -925,8 +1109,62 @@ async def run_cycle() -> int:
     return total
 
 
+async def run_daemon() -> None:
+    try:
+        import aiohttp  # type: ignore[import-not-found]
+    except Exception:
+        await run_cycle()
+        return
+
+    watch: dict[str, Any] = {
+        "opened_at": 0.0,
+        "active_until": 0.0,
+        "zha_ok": False,
+        "base_all": set(),
+        "base_unavail": set(),
+        "joined_map": {},
+        "dirty_ack": False,
+        "ack_directive_id": None,
+    }
+    last_full_cycle = 0.0
+    daemon_started = time.time()
+
+    async with aiohttp.ClientSession() as session:
+        while True:
+            now = time.time()
+            # Exit cleanly once an hour so run.sh can check install_if_needed()
+            if now - daemon_started >= 3600.0 and float(watch.get("active_until") or 0.0) <= now:
+                return
+
+            if now - last_full_cycle >= 60.0:
+                last_full_cycle = now
+                try:
+                    await run_cycle()
+                except Exception as exc:
+                    print(f"[Iconic Home Care] Cycle notice: {exc}", flush=True)
+
+            token = get_supervisor_token()
+            cfg_dir = find_config_dir()
+            if token and cfg_dir is not None:
+                force_tel = await poll_fast_directives_once(token, cfg_dir, session, watch)
+                if force_tel:
+                    try:
+                        # Force immediate HA entity refresh & telemetry push when a Zigbee bulb joins!
+                        if TELEMETRY_STAMP_PATH.is_file():
+                            TELEMETRY_STAMP_PATH.unlink(missing_ok=True)
+                        telemetry = await sync_ha_topology_and_collect_telemetry(token, cfg_dir, False)
+                        await push_signed_addon_telemetry(token, cfg_dir, telemetry)
+                    except Exception:
+                        pass
+
+            await asyncio.sleep(2.5)
+
+
 if __name__ == "__main__":
     try:
-        asyncio.run(run_cycle())
+        if "--daemon" in sys.argv:
+            asyncio.run(run_daemon())
+        else:
+            asyncio.run(run_cycle())
     except Exception as exc:
         print(f"[Iconic Home Care] Warning: {exc}", file=sys.stderr, flush=True)

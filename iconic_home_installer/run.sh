@@ -1,11 +1,11 @@
 #!/bin/sh
-# Iconic Home Bridge & Care Agent - Official HAOS Add-on Runner (Add-on v1.5.0 / Integration v1.1.0)
+# Iconic Home Bridge & Care Agent - Official HAOS Add-on Runner (Add-on v1.6.0 / Integration v1.1.0)
 set -eu
 
 trap 'echo "[Iconic Home] Stopping Bridge & Care Agent add-on."; exit 0' TERM INT
 
 TARGET_VER="1.1.0"
-ADDON_VER="1.5.0"
+ADDON_VER="1.6.0"
 
 find_config_dir() {
   for cand in /homeassistant /config; do
@@ -12332,16 +12332,12 @@ __IH_SHA__
   sleep 25
 }
 
-echo "[Iconic Home] Bridge & Care Agent v$ADDON_VER started (integration target v$TARGET_VER)."
-TICK=0
+echo "[Iconic Home] Bridge & Care Agent v$ADDON_VER started (integration target v$TARGET_VER, real-time 2.5s pairing channel)."
 while true; do
-  if [ "$((TICK % 60))" -eq 0 ]; then
-    install_if_needed || true
-  fi
+  install_if_needed || true
   if command -v python3 >/dev/null 2>&1 && [ -f /care_agent.py ]; then
-    python3 /care_agent.py || true
+    python3 /care_agent.py --daemon || true
   fi
-  TICK="$((TICK + 1))"
-  sleep 60 &
+  sleep 5 &
   wait $! || true
 done
