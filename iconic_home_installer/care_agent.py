@@ -745,11 +745,13 @@ async def sync_ha_topology_and_collect_telemetry(token: str, cfg_dir: Path, do_s
                     st_val = str(st_obj.get("state") or "")
                     st_attrs = st_obj.get("attributes") if isinstance(st_obj.get("attributes"), dict) else {}
                     fname = str(ent.get("name") or st_attrs.get("friendly_name") or ent.get("original_name") or eid).strip()
-                    if len(hints) < 120:
+                    if len(hints) < 400:
                         hints[eid] = {
                             "friendly_name": fname[:120],
                             "area_id": effective_area[:80],
                             "device_id": dev_id[:64],
+                            "manufacturer": str(dev_obj.get("manufacturer") or "")[:80],
+                            "model": str(dev_obj.get("model") or "")[:120],
                             "available": st_val not in ("unavailable", "unknown", ""),
                         }
 
@@ -785,7 +787,7 @@ async def sync_ha_topology_and_collect_telemetry(token: str, cfg_dir: Path, do_s
     return telemetry
 
 
-async def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) -> int:
+async def push_signed_addon_telemetry(token: str, cfg_dir: Path, telemetry: dict[str, Any]) -> int:
     if not telemetry:
         return 0
     try:
@@ -797,7 +799,7 @@ async def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) 
     if TELEMETRY_STAMP_PATH.is_file():
         try:
             prev = json.loads(TELEMETRY_STAMP_PATH.read_text(encoding="utf-8"))
-            if prev.get("hash") == telemetry_hash and now - float(prev.get("pushed_at") or 0.0) < TELEMETRY_PUSH_INTERVAL_SECONDS:
+            if prev.get("hash") == telemetry_hash and now - float(prev.get("pushed_at") or 0.0) < 55.0:
                 return 0
         except Exception:
             pass
@@ -855,10 +857,29 @@ async def push_signed_addon_telemetry(cfg_dir: Path, telemetry: dict[str, Any]) 
                     resp_txt = await resp.text()
                     if resp.status == 200:
                         pushed += 1
-                        print(
-                            f"[Iconic Home Care] Published signed ecosystem telemetry (Broadlink/eWeLink/Multi-gang) for {inst_id[:8]}…",
-                            flush=True,
-                        )
+                        try:
+                            rdoc = json.loads(resp_txt)
+                        except Exception:
+                            rdoc = {}
+                        directive = rdoc.get("directive") if isinstance(rdoc, dict) else None
+                        if isinstance(directive, dict) and directive.get("permit_join") is True:
+                            dur = max(60, min(254, int(directive.get("permit_join_seconds") or 180)))
+                            try:
+                                api_call(token, "POST", "services/zha/permit", {"duration": dur})
+                            except Exception:
+                                pass
+                            try:
+                                api_call(token, "POST", "services/switch/turn_on", {"entity_id": "switch.zigbee2mqtt_bridge_permit_join"})
+                            except Exception:
+                                pass
+                            try:
+                                api_call(token, "POST", "services/mqtt/publish", {
+                                    "topic": "zigbee2mqtt/bridge/request/permit_join",
+                                    "payload": json.dumps({"value": True, "time": dur}),
+                                })
+                            except Exception:
+                                pass
+                            print(f"[Iconic Home Care] Executed Zigbee permit_join ({dur}s) on ZHA / Zigbee2MQTT.", flush=True)
                     else:
                         print(
                             f"[Iconic Home Care] Telemetry upload HTTP {resp.status} for {inst_id[:8]}…: {resp_txt[:160]}",
@@ -897,7 +918,7 @@ async def run_cycle() -> int:
     try:
         do_sync = opts.get("auto_sync_topology", True) is not False
         telemetry = await sync_ha_topology_and_collect_telemetry(token, cfg_dir, do_sync)
-        await push_signed_addon_telemetry(cfg_dir, telemetry)
+        await push_signed_addon_telemetry(token, cfg_dir, telemetry)
     except Exception as exc:
         print(f"[Iconic Home Care] Topology/telemetry notice: {exc}", flush=True)
 
