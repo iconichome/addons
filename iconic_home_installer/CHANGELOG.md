@@ -1,0 +1,21 @@
+# Changelog
+
+## 1.10.6
+
+- Bundles the signed Iconic Home **1.5.3** component.
+- Fixes component update pauses accidentally renewed by exact read-only registry status and snapshot requests. Recognition requires the current connection and the same registered native service; execution, malformed requests and foreign or replaced services still pause maintenance.
+- Preserves activity holds, protected routines, recovery checks and owner-approved maintenance windows. Updating Care alone does not authorize a component restart.
+- Keeps earlier staging choices and receipts separate from consent for the new bundle.
+
+## 1.10.5
+
+- Bundles the signed Iconic Home **1.5.2** component.
+- Adds owner-reviewed address repair for supported ESPHome connections, with authenticated identity verification before an approved change.
+- Adds explicitly approved cycles for compatible native vacuum entities, with reserved power and native execution evidence. An uncertain result is not retried automatically.
+- Existing homes continue to use the signed maintenance window and retained component recovery files.
+
+## 1.10.4
+
+- Corrects identification of the active ZHA coordinator using Home Assistant's read-only native device information.
+- Supports Home Assistant 2026.11's configuration-entry representation. A missing or conflicting live coordinator identity keeps pairing unavailable.
+- Retains the signed Iconic Home **1.5.1** component and the existing explicit pairing permissions.
