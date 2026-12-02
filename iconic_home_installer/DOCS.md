@@ -1,8 +1,8 @@
-# Iconic Home Care 1.10.4
+# Iconic Home Care 1.10.5
 
 ## Connect your home
 
-Start the add-on to prepare the signed Iconic Home 1.5.1 integration files. Wait for the log message **Files ready**. When convenient, restart Home Assistant manually from its normal controls, then complete the normal pairing and approve your selected devices in Iconic Home. The add-on does not restart Home Assistant during first installation. The policy key is established automatically through your approved connection.
+Start the add-on to prepare the signed Iconic Home 1.5.2 integration files. Wait for the log message **Files ready**. When convenient, restart Home Assistant manually from its normal controls, then complete the normal pairing and approve your selected devices in Iconic Home. The add-on does not restart Home Assistant during first installation. The policy key is established automatically through your approved connection.
 
 An installation paired before automatic policy enrollment needs one new pairing to enable delegated care. Existing manual controls remain available according to their current permissions.
 
@@ -53,13 +53,13 @@ A loaded component or an accepted restart is not reported as completion. The nat
 For an existing Iconic Home component older than 1.3.0, use this one-time local action:
 
 1. Open **Iconic Home Care → Configuration** in Home Assistant.
-2. Keep **auto_update** off and choose **stage-1.5.1** for **bootstrap_action**. Save, then restart **only the Iconic Home Care add-on**.
-3. Wait for **Files ready for v1.5.1** in the add-on log. The previous component files are retained. The currently running Home Assistant has not been restarted.
+2. Keep **auto_update** off and choose **stage-1.5.2** for **bootstrap_action**. Save, then restart **only the Iconic Home Care add-on**.
+3. Wait for **Files ready for v1.5.2** in the add-on log. The previous component files are retained. The currently running Home Assistant has not been restarted.
 4. At a convenient time, restart **Home Assistant** yourself from its normal controls. Complete a new pairing if your older connection has not yet established policy trust.
 
-This action applies only to the signed 1.5.1 bundle delivered with this add-on and one existing installation. Earlier stage-1.4.0 and stage-1.5.0 choices remain inactive and never approve this newer version; select none to clear them. Completed 1.4.0 and 1.5.0 receipts remain readable and do not block a separately approved maintenance window. It is separate from automatic updates. You can return the option to **none** after staging; leaving it selected cannot install a future bundle or repeat the operation. Already qualified installations continue to use an approved maintenance window.
+This action applies only to the signed 1.5.2 bundle delivered with this add-on and one existing installation. Earlier stage-1.4.0, stage-1.5.0 and stage-1.5.1 choices remain inactive and never approve this newer version; select none to clear them. Completed 1.4.0, 1.5.0 and 1.5.1 receipts remain readable and do not block a separately approved maintenance window. It is separate from automatic updates. You can return the option to **none** after staging; leaving it selected cannot install a future bundle or repeat the operation. Already qualified installations continue to use an approved maintenance window.
 
-If staging is interrupted, the result stays uncertain and the add-on does not repeat the swap or request a restart. Keep the receipt and retained files for review. Before activation has been confirmed, **restore-before-1.5.1** is an explicit one-time request to restore the saved original files. It refuses to overwrite a newer manual edit or a changed installation. A successful file restore also waits for your manual restart; it does not claim that the old component is already running.
+If staging is interrupted, the result stays uncertain and the add-on does not repeat the swap or request a restart. Keep the receipt and retained files for review. Before activation has been confirmed, **restore-before-1.5.2** is an explicit one-time request to restore the saved original files. It refuses to overwrite a newer manual edit or a changed installation. A successful file restore also waits for your manual restart; it does not claim that the old component is already running.
 
 The local receipt survives an add-on restart. Prepared files are confirmed as active only after a read-only check sees the exact new native component loaded. If the same Home Assistant entry pairs with the same home again before that check, Care recognizes the new generation-specific store and can still confirm activation. This does not renew staging or restore permission; those remain bound to the original pairing. An unreadable or uncertain receipt blocks automatic update and recovery writes.
 
@@ -67,7 +67,7 @@ The local receipt survives an add-on restart. Prepared files are confirmed as ac
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `bootstrap_action` | `none` | One-time preparation of the bundled 1.5.1 files, or exact restoration before activation; Home Assistant restart is always manual. |
+| `bootstrap_action` | `none` | One-time preparation of the bundled 1.5.2 files, or exact restoration before activation; Home Assistant restart is always manual. |
 | `auto_update` | Off | Local permission for verified updates; an approved maintenance window is also required. |
 | `auto_heal_bridges` | On | Permit supported repairs when the owner has also enabled scoped device care in Iconic Home. |
 | `auto_discover_lan` | On | Permit care diagnostics using Home Assistant's existing discovery information. |
@@ -78,7 +78,7 @@ Disabling local write access pauses care effects. The Care view uses the add-on'
 
 ## Guided introduction of one ZHA light
 
-Care 1.10.4 adds a targeted commissioning capability while retaining the signed Iconic Home 1.5.1 component unchanged. Open the **one light introduction** in Iconic Home. The guided join step is offered only when Care reports exactly one loaded ZHA entry, a native coordinator IEEE identity and a selected entity anchored to that network. Inactive ZHA entries are not treated as active networks or automatically diagnosed as failures. Other protocols remain available through their normal Home Assistant setup; this workflow does not open MQTT or every coordinator.
+Care includes a targeted commissioning capability. Open the **one light introduction** in Iconic Home. The guided join step is offered only when Care reports exactly one loaded ZHA entry, a native coordinator IEEE identity and a selected entity anchored to that network. Inactive ZHA entries are not treated as active networks or automatically diagnosed as failures. Other protocols remain available through their normal Home Assistant setup; this workflow does not open MQTT or every coordinator.
 
 The owner separately approves a 120-second join request and observation of new light metadata. The signed request binds the current home, generation, selection, coordinator, fixed duration and observation deadline. Care journals the closure obligation before sending the one ZHA request. A lost reply or process restart never reopens the window. Closing sends only duration zero to the same freshly identified coordinator. The UI distinguishes request acceptance and bounded expiry from an independent measurement of the radio state.
 
@@ -88,7 +88,7 @@ Candidate observation checks current local consent, generation, selection and ca
 
 No network join, reset sequence, relay test or physical commissioning has been performed by the isolated qualification suite. A real device may be introduced only through the visible owner approvals above.
 
-Care 1.10.4 reads the active coordinator from Home Assistant's read-only `zha/devices`
+Care reads the active coordinator from Home Assistant's read-only `zha/devices`
 WebSocket response. Its native `active_coordinator`, IEEE, registry ID and network
 address zero must match the one loaded ZHA entry and its device registry. A missing
 or conflicting live identity disables the window; there is no name, root-device,
@@ -98,3 +98,12 @@ This includes identification of newly joined lights. No Zigbee network keys are
 requested. Qualification uses the pinned HA 2026.11.2 storage serializers and ZHA
 read handler, as well as a real read-only coordinator comparison; no live pairing
 window is part of that readback.
+
+
+## Component 1.5.2 in Care 1.10.5
+
+This bundle adds a narrowly supported ESPHome address-repair review and an explicitly approved vacuum cycle. Existing installations use the same signed maintenance window; installing this Care version does not itself approve a component restart. The previous component files and the existing maintenance recovery journal are retained.
+
+ESPHome repair requires an existing encrypted native API connection, an unambiguous registered identity, currently selected T1 anchors and one owner-entered private IPv4 address. A successful authenticated identity preview is separate from owner approval under current configuration-write permission. The home checks the identity again before changing only that entry's host and requesting one native reload. Connection success requires Home Assistant to report the matching device at the approved new address. Unsupported or mixed T2 targets, a healthy connection and uncertain results remain unavailable; no subnet scan or automatic retry is performed.
+
+The vacuum workflow is offered only for a native vacuum with the required START capability and a current approved plan. Each occurrence reserves its declared power before one start. An uncertain reply or restart never starts it again; completion needs native evidence from that cycle. No physical vacuum or ESPHome repair is claimed by this package's isolated qualification.
