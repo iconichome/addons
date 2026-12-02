@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Iconic Home Care 1.10.2 companion for Home Assistant OS.
+"""Iconic Home Care 1.10.3 companion for Home Assistant OS.
 
 Collects selected, redacted metadata and uses care_runtime for signed, scoped,
 leased repairs with durable receipts. Registry writes and address guessing are
@@ -468,7 +468,7 @@ async def push_signed_addon_telemetry(token: str, cfg_dir: Path, telemetry: dict
 
                 envelope = {
                     "protocol": "ha-addon-telemetry/1",
-                    "addon_version": "1.10.2",
+                    "addon_version": "1.10.3",
                     "supports_permit_join": True,
                     "request_id": str(uuid.uuid4()),
                     "installation_id": inst_id,

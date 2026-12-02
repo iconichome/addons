@@ -100,7 +100,11 @@ def test_care_poll_signs_application_ack_only_after_durable_apply_and_no_directi
     journal_class = care.Journal
     journal_path = tmp_path / "care.json"
     monkeypatch.setattr(care, "Journal", lambda: journal_class(journal_path))
+    metadata_reads = []
     def no_api(*args):
+        if args == ("synthetic-token", "GET", "config/config_entries/entry"):
+            metadata_reads.append(args)
+            return 200, []  # Read-only commissioning capability inspection is not an effect.
         pytest.fail("policy application must not perform a home action")
     agent = SimpleNamespace(api_call=no_api, load_options=lambda: {"auto_heal_bridges": True},
         read_stored_entries=lambda _: {"entry-one": entry},
@@ -134,5 +138,6 @@ def test_care_poll_signs_application_ack_only_after_durable_apply_and_no_directi
                              "delegation_policy": sign(revoked) if len(sent) == 1 else None})
     asyncio.run(care.poll_entries(agent, "synthetic-token", tmp_path, Session()))
     asyncio.run(care.poll_entries(agent, "synthetic-token", tmp_path, Session()))
+    assert len(metadata_reads) == 2
     assert len(sent) == 2 and sent[1]["policy_ack"]["purpose"] == "device_care"
     assert sent[1]["policy_ack"]["policy_sha256"] == journal_class(journal_path).applied_policy(state)["policy_sha256"]

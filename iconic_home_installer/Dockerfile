@@ -5,6 +5,7 @@ RUN apk add --no-cache curl jq python3 py3-aiohttp py3-cryptography
 
 COPY care_agent.py /care_agent.py
 COPY care_runtime.py /care_runtime.py
+COPY care_commissioning.py /care_commissioning.py
 COPY delegation_policy.py /delegation_policy.py
 COPY care_update.py /care_update.py
 COPY care_bootstrap.py /care_bootstrap.py

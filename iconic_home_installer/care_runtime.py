@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 import delegation_policy
+import care_commissioning
 
 SCHEMA = "ha-care/2"
-CAPABILITIES = [SCHEMA, "scan_lan", "reload_integrations", "permit_join", "registry_curation"]
+CAPABILITIES = [SCHEMA, "scan_lan", "reload_integrations", "permit_join", "registry_curation", care_commissioning.CAPABILITY]
 TERMINAL = {"verified", "partial", "failed", "unsupported", "unknown", "conflict"}
 SAFE_RELOAD = {"cast", "sonos", "shelly", "hue", "dlna_dmr", "yeelight", "broadlink", "wiz", "tplink", "wled"}
 JOURNAL = Path("/data/care_execution.json")
@@ -119,6 +120,8 @@ class Journal:
         prior = self.data["operations"].get(key)
         binding = self.binding_of(directive)
         core = {k: directive[k] for k in ("id", "actions", "permit_join_seconds")}
+        if "permit_join" in directive.get("actions", []):
+            core["permit_join_target"] = directive.get("permit_join_target")
         if "registry_command" in directive:
             import registry_policy
             core["registry_command"] = registry_policy.immutable(directive["registry_command"]["payload"])
@@ -200,6 +203,8 @@ def verify_policy(envelope: dict, pinned_key: str, state: dict, directive: dict,
         raise ValueError("local_writes_disabled")
     if not set(directive.get("actions", [])).issubset(set(policy.get("actions", []))):
         raise ValueError("care_action_out_of_scope")
+    if "permit_join" in directive.get("actions", []) and not care_commissioning.policy_matches(directive, policy):
+        raise ValueError("care_pairing_target_mismatch")
     if type(policy.get("delegation_version")) is int:
         delegation_policy.assert_not_revoked(applied, state, "device_care", policy["delegation_version"],
             policy["entity_ids"], [action for action in policy["actions"] if action == "reload_integrations"])
@@ -334,27 +339,10 @@ async def execute_actions(directive: dict, policy: dict, state: dict, cfg: Path,
                             "attempted": attempted, "recovered": recovered,
                             "code": "selected_entities_reported" if recovered else "no_scoped_repair" if not attempted else "recovery_unconfirmed"})
         elif action == "permit_join":
-            duration = max(1, min(254, int(directive.get("permit_join_seconds", 120))))
-            opened = int(time.time())
-            session = {"id": directive["id"], "installation_id": state["installation_id"],
-                       "active_until": opened + duration, "opened_at": opened, "state": "requested"}
-            # Persist closure obligation BEFORE starting the pairing window.
-            journal.data["pairing"][state["installation_id"]] = session
-            journal.save()
-            code, _ = await asyncio.to_thread(api, token, "POST", "services/zha/permit", {"duration": duration})
-            zha_requested = code in (200, 201)
-            code2 = 403
-            if int(time.time()) < policy["expires_at"] and current():
-                code2, _ = await asyncio.to_thread(api, token, "POST", "services/mqtt/publish",
-                    {"topic": "zigbee2mqtt/bridge/request/permit_join", "payload": json.dumps({"value": True, "time": duration})})
-            read, value = await asyncio.to_thread(api, token, "GET", "states/switch.zigbee2mqtt_bridge_permit_join")
-            reported = code2 in (200, 201) and read == 200 and isinstance(value, dict) and value.get("state") == "on"
-            session["zha_requested"] = zha_requested
-            session["mqtt_requested"] = code2 in (200, 201)
-            session["state"] = "open_reported" if reported else "requested" if zha_requested else "failed"
-            journal.save()
-            results.append({"action": action, "state": "verified" if reported else "unknown" if zha_requested else "failed",
-                            "code": "pairing_window_reported" if reported else "pairing_requested" if zha_requested else "pairing_unavailable"})
+            if opts.get("auto_heal_bridges") is not True:
+                results.append({"action": action, "state": "failed", "code": "local_policy_denied"})
+                continue
+            results.append(await care_commissioning.open_window(directive, policy, state, cfg, token, api, journal, current))
         else:
             results.append({"action": action, "state": "unsupported", "code": "unsupported_action"})
     return results
@@ -362,6 +350,8 @@ async def execute_actions(directive: dict, policy: dict, state: dict, cfg: Path,
 
 async def close_expired_pairing(journal: Journal, token: str, api: Callable) -> None:
     for session in journal.data["pairing"].values():
+        if session.get("schema") == care_commissioning.SESSION_SCHEMA or "phase" in session:
+            continue  # Includes modern tombstones after target metadata retention expires.
         if session["active_until"] <= int(time.time()) and session["state"] != "closed":
             # Closing the finite window only reduces access, even if the current policy is expired.
             a, _ = await asyncio.to_thread(api, token, "POST", "services/zha/permit", {"duration": 0})
@@ -413,8 +403,29 @@ def pinned_policy_key(options: dict, state: dict) -> str:
         return ""
 
 
+def commissioning_current(agent, cfg, expected) -> bool:
+    """Fresh local consent/options/binding; closure never depends on this being true."""
+    try:
+        options = agent.load_options()
+        if options.get("auto_heal_bridges") is not True:return False
+        for entry in agent.read_stored_entries(cfg).values():
+            if entry.get("domain") != "iconic_home" or entry.get("disabled_by") is not None or (entry.get("options") or {}).get("writes_enabled") is not True:continue
+            key = (entry.get("data") or {}).get("store_key")
+            if not isinstance(key, str) or "/" in key or ".." in key:continue
+            state = json.loads((cfg / ".storage" / key).read_text())["data"]
+            if (state.get("pairing_state") == "active" and pinned_policy_key(options, state)
+                    and all(state.get(k) == expected.get(k) for k in care_commissioning.BINDING)):
+                return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return False
+
+
 async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
     journal = Journal()
+    for observed in list(journal.data["pairing"].values()):
+        care_commissioning.observe_session(journal, cfg, observed, lambda row=observed: commissioning_current(agent, cfg, row))
+    await care_commissioning.close_windows(journal, token, agent.api_call, cfg, lambda row: commissioning_current(agent, cfg, row))
     await close_expired_pairing(journal, token, agent.api_call)
     options = agent.load_options()
     for entry in agent.read_stored_entries(cfg).values():
@@ -439,13 +450,15 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             import care_maintenance
             maintenance_journal = care_maintenance.Journal()
             maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
-            envelope = {"protocol": SCHEMA, "addon_version": "1.10.2", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
+            entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
+            commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal)
+            envelope = {"protocol": SCHEMA, "addon_version": "1.10.3", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
                         "generation": state["generation"], "selection_revision": state["selection_revision"],
                         "selection_hash": state["selection_hash"],
                         "care_state": {"local_writes_enabled": bool(local_writes and pinned
                                                                and options.get("auto_heal_bridges") is True)},
-                        "maintenance": maintenance_edge}
+                        "maintenance": maintenance_edge, "commissioning": commissioning}
             applied = journal.applied_policy(state)
             application_ack = delegation_policy.ack(applied, state, "device_care")
             if application_ack is not None:
