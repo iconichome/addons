@@ -1,7 +1,7 @@
 name: "Iconic Home Care"
 description: "Connects Iconic Home with Home Assistant and provides device care within your approved scope. Signed installation and verified recovery."
 url: "https://github.com/iconichome/addons"
-version: "1.10.0"
+version: "1.10.1"
 slug: "iconic_home_installer"
 init: false
 arch:

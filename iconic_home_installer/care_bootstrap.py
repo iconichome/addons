@@ -348,10 +348,18 @@ def observe_loaded(agent, token: str, cfg: Path, entry: dict, state: dict) -> bo
             return False
         binding = _binding(cfg, True)
         original = row["binding"]
-        if original is not None and (any(binding[k] != original[k]
-                for k in ("entry_id", "store_key", "installation_id"))
-                or binding["generation"] < original["generation"]):
-            return False
+        if original is not None:
+            if (any(binding[k] != original[k] for k in ("entry_id", "installation_id"))
+                    or binding["generation"] < original["generation"]):
+                return False
+            if binding["store_key"] != original["store_key"]:
+                # Native re-pairing replaces its store with one named for the new
+                # generation. Accept only that exact rotation for the same home;
+                # arbitrary store changes cannot settle the original receipt.
+                expected_key = f"iconic_home.{binding['installation_id']}.{binding['generation']}"
+                if (binding["generation"] <= original["generation"]
+                        or binding["store_key"] != expected_key):
+                    return False
         # Re-pairing can establish the policy pin after the owner has restarted HA.
         # This only records the loaded version; it never renews the consumed stage
         # choice. Stage and restore still require their original exact binding.

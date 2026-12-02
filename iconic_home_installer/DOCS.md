@@ -1,4 +1,4 @@
-# Iconic Home Care 1.10.0
+# Iconic Home Care 1.10.1
 
 ## Connect your home
 
@@ -61,7 +61,7 @@ This action applies only to the signed 1.5.0 bundle delivered with this add-on a
 
 If staging is interrupted, the result stays uncertain and the add-on does not repeat the swap or request a restart. Keep the receipt and retained files for review. Before activation has been confirmed, **restore-before-1.5.0** is an explicit one-time request to restore the saved original files. It refuses to overwrite a newer manual edit or a changed installation. A successful file restore also waits for your manual restart; it does not claim that the old component is already running.
 
-The local receipt survives an add-on restart. Prepared files are confirmed as active only after a read-only check sees the exact new native component loaded. An unreadable or uncertain receipt blocks automatic update and recovery writes.
+The local receipt survives an add-on restart. Prepared files are confirmed as active only after a read-only check sees the exact new native component loaded. If the same Home Assistant entry pairs with the same home again before that check, Care recognizes the new generation-specific store and can still confirm activation. This does not renew staging or restore permission; those remain bound to the original pairing. An unreadable or uncertain receipt blocks automatic update and recovery writes.
 
 ## Local options
 

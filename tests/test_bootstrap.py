@@ -31,8 +31,8 @@ def bind(cfg, generation=2, count=1):
     storage.mkdir(exist_ok=True)
     state = {"installation_id": "22222222-2222-4222-8222-222222222222", "generation": generation}
     entry = {"domain": "iconic_home", "entry_id": "entry-one", "disabled_by": None,
-             "data": {"store_key": "iconic-fixture"}, "options": {"writes_enabled": False}}
-    (storage / "iconic-fixture").write_text(json.dumps({"data": state}))
+             "data": {"store_key": f"iconic_home.{state['installation_id']}.{generation}"}, "options": {"writes_enabled": False}}
+    (storage / entry["data"]["store_key"]).write_text(json.dumps({"data": state}))
     entries = [entry]
     if count > 1:
         entries.append({**entry, "entry_id": "foreign-entry"})
@@ -363,20 +363,23 @@ def test_pending_bootstrap_blocks_genuine_signed_maintenance_worker_and_recovery
 
 
 @pytest.mark.parametrize("change", ["new_generation", "foreign_installation", "foreign_entry",
-                                  "foreign_store_key", "generation_regression", "stale_state", "changes_during_read"])
+                                  "foreign_store_key", "same_generation_store_key", "generation_regression", "stale_state", "changes_during_read"])
 def test_activation_repair_is_same_identity_monotonic_and_read_only(tmp_path, monkeypatch, change):
     f = fixture(tmp_path, monkeypatch)
     f.options["bootstrap_action"] = bootstrap.STAGE_ACTION
     f.call()
     original = bootstrap.record(f.target)["binding"]
-    generation = 1 if change == "generation_regression" else 3
+    generation = 1 if change == "generation_regression" else 2 if change == "same_generation_store_key" else 3
     entry, state = bind(f.cfg, generation=generation)
     if change == "foreign_installation":
         state["installation_id"] = "33333333-3333-4333-8333-333333333333"
     if change == "foreign_entry":
         entry["entry_id"] = "another-entry"
-    if change == "foreign_store_key":
+    if change in {"foreign_store_key", "same_generation_store_key"}:
         entry["data"]["store_key"] = "another-store"
+    if change == "new_generation":
+        # The real config flow writes a generation-specific key and removes its predecessor.
+        (f.cfg/".storage"/original["store_key"]).unlink()
     (f.cfg/".storage"/entry["data"]["store_key"]).write_text(json.dumps({"data":state}))
     (f.cfg/".storage/core.config_entries").write_text(json.dumps({"data":{"entries":[entry]}}))
     caller_state = f.state if change == "stale_state" else state

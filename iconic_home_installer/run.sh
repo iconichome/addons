@@ -5,7 +5,7 @@ set -eu
 trap 'echo "[Iconic Home] Stopping Bridge & Care Agent add-on."; exit 0' TERM INT
 
 TARGET_VER="1.5.0"
-ADDON_VER="1.10.0"
+ADDON_VER="1.10.1"
 
 find_config_dir() {
   for cand in /homeassistant /config; do
