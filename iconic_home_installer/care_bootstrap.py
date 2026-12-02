@@ -21,7 +21,8 @@ from typing import Callable
 from care_runtime import atomic, canonical
 from care_update import UPDATE_LOCK, extract_bundle, verify_release, version
 
-TARGET = "1.4.0"
+TARGET = "1.5.0"
+READABLE_TARGETS = frozenset({"1.4.0", TARGET})  # Historical receipt is read-only, never new staging authority.
 LEGACY_BEFORE = (1, 3, 0)
 SCHEMA = "iconic-home-file-bootstrap/1"
 RECEIPT = ".iconic_home_bootstrap.json"
@@ -61,7 +62,7 @@ def record(destination: Path) -> dict | None:
         return None
     value = _json(path)
     if (not isinstance(value, dict) or value.get("schema") != SCHEMA
-            or value.get("state") not in STATES or value.get("target") != TARGET
+            or value.get("state") not in STATES or value.get("target") not in READABLE_TARGETS
             or not isinstance(value.get("files"), dict) or not value["files"]
             or len(value["files"]) > 256 or not isinstance(value.get("request_id"), str)
             or not isinstance(value.get("release_id"), str)):
@@ -213,6 +214,8 @@ def _view(row: dict | None, state: str | None = None) -> dict:
 
 
 def _restore(destination: Path, row: dict, read_options: Callable[[], dict]) -> dict:
+    if row.get("target") != TARGET:
+        return _view(row, "restore_unavailable")  # A new-version choice cannot restore a historical receipt.
     if row.get("restore_request_id") is not None:
         return _view(row)  # The exact restore choice is also consumed once.
     if row["state"] not in {"unknown", "files_staged_awaiting_manual_restart"} or row.get("source_files") is None:
@@ -387,7 +390,7 @@ def main() -> int:
     result = stage_once(args.config)
     status = result["state"]
     if status == "files_staged_awaiting_manual_restart":
-        print("[Iconic Home] Files ready for v" + TARGET + ". Home Assistant has NOT been restarted. "
+        print("[Iconic Home] Files ready for v" + result["target"] + ". Home Assistant has NOT been restarted. "
               "When convenient, restart Home Assistant manually from its normal controls.", flush=True)
     elif status == "files_restored_awaiting_manual_restart":
         print("[Iconic Home] Previous files restored. Running recovery is unconfirmed; "

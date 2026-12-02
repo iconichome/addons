@@ -68,7 +68,7 @@ def build(component: Path, output: Path, key_file: Path, policy_pin: Path | None
                 item.uname = item.gname = ""
                 tar.addfile(item, io.BytesIO(data))
     output.mkdir(parents=True, exist_ok=True)
-    for shared in ("delegation_policy.py", "software_maintenance.py", "registry_policy.py"):
+    for shared in ("delegation_policy.py", "software_maintenance.py", "registry_policy.py", "maintenance_snapshot.py"):
         (output / shared).write_bytes(files[shared])
     (output / "integration.tar.gz").write_bytes(archive.getvalue())
     (output / "release-manifest.json").write_bytes(canonical(envelope) + b"\n")

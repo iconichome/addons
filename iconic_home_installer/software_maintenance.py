@@ -9,6 +9,12 @@ import uuid
 PURPOSE = "software_maintenance"
 WINDOW_SCHEMA = "home-software-maintenance-window/1"
 PERMIT_SCHEMA = "home-software-maintenance-permit/1"
+RECOVERY_SCHEMA = "home-software-maintenance-recovery-grant/1"
+RECOVERY_PROFILE = "guarded-component-recovery/1"
+RECOVERY_CAPABILITY = "maintenance.recovery.v1"
+CONFIGURATION_SCOPE = "iconic-home-editor-files/1"
+RECOVERY_SECONDS = 600
+HEALTH_SECONDS = 120
 CACHE_SCHEMA = "home-software-maintenance-cache/1"
 STORE_KEY = "software_maintenance_window_v1"
 BINDING = ("installation_id", "generation", "selection_revision", "selection_hash")
@@ -61,7 +67,7 @@ def common(payload: dict, state: dict, now: float, ttl: int) -> None:
 
 def verify_window(envelope: dict, state: dict, key: bytes | None, now: float, prior: dict | None = None) -> dict:
     p = signed(envelope, key, "helpdraft.iconic-home.software-maintenance-window/1")
-    if (set(p) != set(BINDING + TARGET + ("schema", "purpose", "enabled", "not_before", "window_expires_at", "issued_at", "expires_at"))
+    if (set(p) != set(BINDING + TARGET + ("schema", "purpose", "enabled", "not_before", "window_expires_at", "issued_at", "expires_at")) | ({"recovery_profile"} if "recovery_profile" in p else set())
             or p["schema"] != WINDOW_SCHEMA or type(p["enabled"]) is not bool
             or type(p["not_before"]) is not int or type(p["window_expires_at"]) is not int
             or p["window_expires_at"] - p["not_before"] != 900
@@ -69,12 +75,14 @@ def verify_window(envelope: dict, state: dict, key: bytes | None, now: float, pr
             or p["enabled"] and p["window_expires_at"] <= now):
         raise ValueError("maintenance_shape")
     common(p, state, now, 180)
+    if "recovery_profile" in p and p["recovery_profile"] != RECOVERY_PROFILE:
+        raise ValueError("maintenance_recovery_profile")
     digest = hashlib.sha256(canonical(p)).hexdigest()
     if isinstance(prior, dict) and prior.get("schema") == CACHE_SCHEMA:
         old = prior.get("payload", {})
         if old.get("installation_id") == p["installation_id"] and old.get("generation") == p["generation"]:
             same_revision = p["revision"] == old.get("revision")
-            immutable = TARGET + ("not_before", "window_expires_at")
+            immutable = TARGET + ("not_before", "window_expires_at", "recovery_profile")
             closing = old.get("enabled") is True and p["enabled"] is False
             if (p["revision"] < old.get("revision", 0)
                     or same_revision and (any(p.get(k) != old.get(k) for k in immutable)
@@ -98,7 +106,7 @@ def application(cache: dict | None, state: dict) -> dict | None:
 
 def verify_permit(envelope: dict, state: dict, key: bytes | None, cache: dict | None, now: float) -> dict:
     p = signed(envelope, key, "helpdraft.iconic-home.software-maintenance-permit/1")
-    if set(p) != set(BINDING + TARGET + ("schema", "purpose", "issued_at", "expires_at")) or p["schema"] != PERMIT_SCHEMA:
+    if set(p) != set(BINDING + TARGET + ("schema", "purpose", "issued_at", "expires_at")) | ({"recovery"} if "recovery" in p else set()) or p["schema"] != PERMIT_SCHEMA:
         raise ValueError("maintenance_shape")
     common(p, state, now, 30)
     w = cache.get("payload", {}) if isinstance(cache, dict) and cache.get("schema") == CACHE_SCHEMA else {}
@@ -107,4 +115,46 @@ def verify_permit(envelope: dict, state: dict, key: bytes | None, cache: dict | 
             or any(p.get(k) != w.get(k) for k in TARGET)
             or p["expires_at"] > w["window_expires_at"]):
         raise ValueError("maintenance_window_closed")
+    if w.get("recovery_profile") == RECOVERY_PROFILE:
+        verify_recovery(p.get("recovery"), state, key, cache, now, expected=p)
+    elif "recovery" in p:
+        raise ValueError("maintenance_recovery_unapproved")
+    return p
+
+
+def recovery_identity(envelope: dict, state: dict, key: bytes | None) -> dict:
+    """Read signed metadata only. This function never authorizes a restore or restart."""
+    p = signed(envelope, key, "helpdraft.iconic-home.software-maintenance-recovery/1")
+    fields = BINDING + TARGET + ("schema", "purpose", "profile", "grant_id", "issued_at", "expires_at",
+                                "max_recovery_restarts", "health_seconds", "configuration_scope")
+    if (set(p) != set(fields) or p.get("schema") != RECOVERY_SCHEMA
+            or p.get("profile") != RECOVERY_PROFILE or p.get("configuration_scope") != CONFIGURATION_SCOPE
+            or type(p.get("max_recovery_restarts")) is not int or p["max_recovery_restarts"] != 1
+            or type(p.get("health_seconds")) is not int or p["health_seconds"] != HEALTH_SECONDS
+            or not isinstance(p.get("grant_id"), str) or str(uuid.UUID(p["grant_id"])) != p["grant_id"]):
+        raise ValueError("maintenance_recovery_shape")
+    if (not bound(p, state) or p.get("purpose") != PURPOSE
+            or any(type(p.get(k)) is not int for k in ("revision", "generation", "selection_revision", "issued_at", "expires_at"))
+            or p["revision"] < 1 or not 0 < p["expires_at"] - p["issued_at"] <= RECOVERY_SECONDS
+            or any(not isinstance(p.get(k), str) or not HEX.fullmatch(p[k]) for k in ("selection_hash", "release_id", "release_key_id"))
+            or any(not isinstance(p.get(k), str) or not VERSION.fullmatch(p[k]) for k in ("version", "from_version"))
+            or str(uuid.UUID(p["window_id"])) != p["window_id"]
+            or tuple(map(int, p["version"].split("."))) <= tuple(map(int, p["from_version"].split(".")))):
+        raise ValueError("maintenance_recovery_identity")
+    return p
+
+
+def verify_recovery(envelope: dict, state: dict, key: bytes | None, cache: dict | None,
+                    now: float, *, expected: dict | None = None) -> dict:
+    """An effect needs the original unexpired grant and the current, unreplaced window."""
+    p = recovery_identity(envelope, state, key)
+    common(p, state, now, RECOVERY_SECONDS)
+    w = cache.get("payload", {}) if isinstance(cache, dict) and cache.get("schema") == CACHE_SCHEMA else {}
+    if (not bound(w, state) or w.get("enabled") is not True
+            or w.get("recovery_profile") != RECOVERY_PROFILE
+            or not w.get("not_before", now + 1) <= now < w.get("window_expires_at", 0)
+            or p["expires_at"] > w["window_expires_at"]
+            or any(p.get(k) != w.get(k) for k in TARGET)
+            or expected is not None and any(p.get(k) != expected.get(k) for k in BINDING + TARGET)):
+        raise ValueError("maintenance_recovery_closed")
     return p

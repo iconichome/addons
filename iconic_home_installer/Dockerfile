@@ -9,6 +9,8 @@ COPY delegation_policy.py /delegation_policy.py
 COPY care_update.py /care_update.py
 COPY care_bootstrap.py /care_bootstrap.py
 COPY care_maintenance.py /care_maintenance.py
+COPY care_recovery.py /care_recovery.py
+COPY maintenance_snapshot.py /maintenance_snapshot.py
 COPY care_registry.py /care_registry.py
 COPY registry_policy.py /registry_policy.py
 COPY software_maintenance.py /software_maintenance.py

@@ -1,7 +1,7 @@
 name: "Iconic Home Care"
 description: "Connects Iconic Home with Home Assistant and provides device care within your approved scope. Signed installation and verified recovery."
 url: "https://github.com/iconichome/addons"
-version: "1.9.0"
+version: "1.10.0"
 slug: "iconic_home_installer"
 init: false
 arch:
@@ -11,7 +11,8 @@ arch:
 startup: application
 boot: auto
 homeassistant_api: true
-supervisor_api: true
+hassio_api: true
+hassio_role: homeassistant
 map:
   - homeassistant_config:rw
 options:
@@ -21,7 +22,7 @@ options:
   auto_discover_lan: true
   auto_sync_topology: false
 schema:
-  bootstrap_action: list(none|stage-1.4.0|restore-before-1.4.0)
+  bootstrap_action: list(none|stage-1.5.0|restore-before-1.5.0|stage-1.4.0|restore-before-1.4.0)
   auto_update: bool
   auto_heal_bridges: bool
   auto_discover_lan: bool

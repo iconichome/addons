@@ -1,11 +1,11 @@
 configuration:
   bootstrap_action:
-    name: Prepare version 1.4.0 once
+    name: Prepare version 1.5.0 once
     description: >-
-      For an older installation, choose stage-1.4.0, save and restart only
+      For an older installation, choose stage-1.5.0, save and restart only
       this add-on. Once the files are ready, restart Home Assistant yourself
       at a convenient time. none leaves the installation unchanged.
-      restore-before-1.4.0 restores the saved files before activation is
+      restore-before-1.5.0 restores the saved files before activation is
       confirmed. This choice never permits future automatic updates.
   auto_update:
     name: Automatic updates

@@ -1,4 +1,4 @@
-"""Owner-window adapter for the existing verified updater. No HA restart fallback."""
+"""Owner-window adapter. Recovery is confined to the separately armed, exact profile."""
 from __future__ import annotations
 import base64
 import fcntl
@@ -22,6 +22,10 @@ PUBLIC_KEY = Path("/release-public-key.txt")
 ARCHIVE = Path("/integration.tar.gz")
 LOCK = UPDATE_LOCK
 PATH = "services/iconic_home/software_maintenance?return_response"
+
+
+class NativeApplicationPending(ValueError):
+    """The signed local fence is durable; the native application is unconfirmed."""
 
 
 def candidate(manifest=MANIFEST, public_key=PUBLIC_KEY) -> tuple[dict, str]:
@@ -98,7 +102,25 @@ class Journal:
 
     @staticmethod
     def receipt(record):
-        return {k: record[k] for k in ("schema", "window_id", "revision", "release_id", "status", "version_after", "boot_id", "at")}
+        result = {k: record[k] for k in ("schema", "window_id", "revision", "release_id", "status", "version_after", "boot_id", "at")}
+        if "recovery" in record and result["status"] in {"verified", "rolled_back"}:
+            authority = record.get("recovery") or {}
+            grant = authority.get("grant") or {}
+            p = grant.get("payload") or {}
+            seconds, samples = record.get("health_seconds"), record.get("health_samples")
+            if (p.get("profile") == policy.RECOVERY_PROFILE and p.get("grant_id")
+                    and type(seconds) is int and policy.HEALTH_SECONDS <= seconds <= 86400
+                    and type(samples) is int and 5 <= samples <= 100000
+                    and record.get("recovery_phase") == result["status"]):
+                result["recovery"] = {"schema": "home-software-maintenance-recovery-evidence/1",
+                    "profile": policy.RECOVERY_PROFILE, "grant_id": p["grant_id"],
+                    "grant_sha256": hashlib.sha256(canonical(grant)).hexdigest(),
+                    "health_seconds": seconds, "health_samples": samples}
+            else:
+                # An older Care observer may have written a weaker terminal result.
+                # Only the current native health path may settle this new profile.
+                result.update(status="unknown", version_after=None, boot_id=None)
+        return result
 
 
 def native(agent, token, state, operation, **extra):
@@ -151,7 +173,7 @@ def observe(agent, token, cfg, entry, state, options, journal):
                  and pinned_policy_key(options, state))
     result = {"schema": "home-software-maintenance-edge/1", "supported": False, "ready": False,
               "code": "update_required", "auto_update": local, "version": disk_version(cfg),
-              "release_id": release_id, "boot_id": None}
+              "release_id": release_id, "boot_id": None, "recovery_capable": False}
     if bootstrap_pending:
         result.update(code="update_required", version=care_bootstrap.pending_version(destination))
         return result  # Disk staging alone is not a loaded component or a restart grant.
@@ -165,45 +187,64 @@ def observe(agent, token, cfg, entry, state, options, journal):
                 or not isinstance(observed.get("boot_id"), str) or str(uuid.UUID(observed["boot_id"])) != observed["boot_id"]):
             raise ValueError("native_status_invalid")
         result.update({k: observed[k] for k in ("supported", "ready", "code", "version", "boot_id")})
+        result["recovery_capable"] = observed.get("recovery_capable") is True
         result["ready"] = result["ready"] and local
         if not local:
             result["code"] = "local_updates_disabled"
         cache = journal.cache(state)
         expected = policy.application(cache, state)
-        if expected is not None and observed.get("application") == expected:
+        if expected is not None and cache.get("native_applied", True) and observed.get("application") == expected:
             result["application"] = expected
         if cache is not None:
             record = journal.operation(state, cache["payload"]["window_id"])
             if record is not None:
                 # A loaded target version with a new native instance is genuine component readback.
-                if (record["status"] in {"running", "unknown"} and record.get("dispatched")
+                if ("recovery" not in record and record["status"] in {"running", "unknown"} and record.get("dispatched")
                         and observed["supported"] and observed["boot_id"] != record["initial_boot_id"]
                         and observed["version"] == record["to_version"] and disk_version(cfg) == record["to_version"]):
                     record.update(status="verified", version_after=observed["version"], boot_id=observed["boot_id"], at=int(time.time()))
                     journal.save()
-                elif record["status"] == "running":
+                elif "recovery" not in record and record["status"] == "running":
                     # The before-dispatch journal barrier distinguishes a safe deferral from uncertainty.
                     record.update(status="unknown" if record.get("dispatched") else "deferred", at=int(time.time()))
                     journal.save()
                 result["execution"] = journal.receipt(record)
     except Exception:
         pass
+    # A missing new component must not erase the durable operation from the signed status channel.
+    candidates = [record for key, record in journal.data["operations"].items()
+                  if key.startswith(journal.binding(state) + "|") and "recovery" in record]
+    if candidates:
+        record = max(candidates, key=lambda row: row.get("at", 0))
+        if record["status"] not in {"verified", "rolled_back"} or (result.get("version") == record.get("version_after")
+                and result.get("boot_id") == record.get("boot_id")):
+            result["execution"] = journal.receipt(record)
     return result
 
 
 def apply_window(agent, token, state, options, journal, envelope):
     key = pinned_policy_key(options, state)
     cache = policy.verify_window(envelope, state, decode(key) if key else None, time.time(), journal.cache(state))
-    response = native(agent, token, state, "apply", window=envelope)
-    ack = response.get("application")
-    expected = policy.application(cache, state)
-    if (not isinstance(ack, dict) or set(ack) != set(expected)
-            or any(ack[k] != expected[k] for k in expected if k != "applied_at")
-            or type(ack.get("applied_at")) is not int
-            or not cache["payload"]["issued_at"] - 2 <= ack["applied_at"] < cache["payload"]["expires_at"]
-            or ack["applied_at"] > time.time() + 2):
-        raise ValueError("maintenance_application_unconfirmed")
-    cache = dict(cache, applied_at=ack["applied_at"])
+    # Local revocation/replacement is durable even when the broken component cannot ACK it.
+    # This local cache is authority fencing, never a claim of native application.
+    prior = journal.cache(state)
+    if prior is None or prior.get("policy_sha256") != cache["policy_sha256"]:
+        journal.apply(state, dict(cache, native_applied=False))
+    try:
+        response = native(agent, token, state, "apply", window=envelope)
+        ack = response.get("application")
+        expected = policy.application(cache, state)
+        if (not isinstance(ack, dict) or set(ack) != set(expected)
+                or any(ack[k] != expected[k] for k in expected if k != "applied_at")
+                or type(ack.get("applied_at")) is not int
+                or not cache["payload"]["issued_at"] - 2 <= ack["applied_at"] < cache["payload"]["expires_at"]
+                or ack["applied_at"] > time.time() + 2):
+            raise ValueError("maintenance_application_unconfirmed")
+    except Exception:
+        # Only this typed case may continue to reconcile an already armed recovery.
+        # Signature, binding and durable-cache failures above still abort the poll.
+        raise NativeApplicationPending("native_maintenance_unavailable") from None
+    cache = dict(cache, applied_at=ack["applied_at"], native_applied=True)
     journal.apply(state, cache)  # Only then may observe() send the native application ACK.
 
 
@@ -231,7 +272,7 @@ class Adapter:
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
             raise ValueError("maintenance_origin")
         edge = native(self.agent, self.token, self.state, "status")
-        body = {"protocol": "ha-care/2", "addon_version": "1.9.0", "supports_commands": ["ha-care/2", "maintenance.window.v1"],
+        body = {"protocol": "ha-care/2", "addon_version": "1.10.0", "supports_commands": ["ha-care/2", "maintenance.window.v1"],
                 "request_id": str(uuid.uuid4()), **{k: self.state[k] for k in policy.BINDING},
                 "maintenance": {"schema": "home-software-maintenance-edge/1", "auto_update": self.current(),
                                 "release_id": self.record["release_id"],
@@ -342,6 +383,14 @@ def run_update(agent, token, cfg, entry, state, options, journal, envelope):
             extract_bundle(ARCHIVE, stage)
             verify_release(stage, release, public, permit["version"])
             record = journal.start(state, permit, observed.get("boot_id"))
+            if "recovery" in permit:
+                import care_recovery
+                try:
+                    care_recovery.start(agent, token, cfg, entry, state, journal, record, envelope, stage, release, public)
+                except Exception:
+                    record.update(status="unknown", at=int(time.time()))
+                    journal.save()
+                return  # The existing poll performs probation and the single original recovery grant.
             adapter = Adapter(agent, token, cfg, entry, state, journal, record, envelope)
             try:
                 result = install(stage, destination, permit["version"], release, public, True,

@@ -439,7 +439,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             import care_maintenance
             maintenance_journal = care_maintenance.Journal()
             maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
-            envelope = {"protocol": SCHEMA, "addon_version": "1.9.0", "supports_commands": [*CAPABILITIES, "maintenance.window.v1"],
+            envelope = {"protocol": SCHEMA, "addon_version": "1.10.0", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
                         "generation": state["generation"], "selection_revision": state["selection_revision"],
                         "selection_hash": state["selection_hash"],
@@ -466,9 +466,18 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
                 applied = delegation_policy.verify(reply["delegation_policy"], state,
                     decode(pinned) if pinned else None, "device_care", time.time(), applied)
                 journal.apply_policy(state, applied)
+            window_applied = True
             if reply.get("maintenance_window") is not None:
-                await asyncio.to_thread(care_maintenance.apply_window, agent, token, state, options,
-                                        maintenance_journal, reply["maintenance_window"])
+                try:
+                    await asyncio.to_thread(care_maintenance.apply_window, agent, token, state, options,
+                                            maintenance_journal, reply["maintenance_window"])
+                except care_maintenance.NativeApplicationPending:
+                    window_applied = False  # Signed local fence persisted; native ACK remains absent.
+            import care_recovery
+            if await asyncio.to_thread(care_recovery.advance, agent, token, cfg, entry, state, maintenance_journal):
+                continue  # Only the original native-armed recovery can progress without its new guard.
+            if not window_applied:
+                continue  # No new permit or ordinary care follows an unconfirmed native application.
             if reply.get("maintenance_permit") is not None:
                 await asyncio.to_thread(care_maintenance.run_update, agent, token, cfg, entry, state, options,
                                         maintenance_journal, reply["maintenance_permit"])
