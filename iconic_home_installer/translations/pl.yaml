@@ -1,7 +1,23 @@
 configuration:
+  bootstrap_action:
+    name: Jednorazowe przygotowanie wersji 1.4.0
+    description: >-
+      Dla starszej instalacji wybierz stage-1.4.0, zapisz i uruchom ponownie
+      tylko dodatek. Pliki będą gotowe; Home Assistanta uruchomisz ponownie
+      samodzielnie w dogodnej chwili. none pozostawia instalację bez zmian.
+      restore-before-1.4.0 przywraca zachowaną kopię przed potwierdzeniem
+      nowej wersji. Ta zgoda nie obejmuje przyszłych aktualizacji.
   auto_update:
-    name: "Automatyczne aktualizacje integracji"
-    description: "Automatycznie aktualizuj integracje Iconic Home w Home Assistant."
+    name: Automatyczne aktualizacje
+    description: >-
+      Aktualizacja wymaga również zatwierdzonego okna w Opiece Iconic Home.
+      Jednorazowe przygotowanie starszej instalacji działa przy wyłączonej opcji.
   auto_heal_bridges:
-    name: "Automatyczna naprawa mostkow LAN"
-    description: "Przywracaj polaczenie lokalnych mostkow (np. Satel Integra, ESPHome, UPnP) przez natywne API Home Assistant po zmianie adresu IP w routerze."
+    name: Opieka nad urządzeniami
+    description: Pozwól na obsługiwane naprawy urządzeń wybranych do Opieki Iconic Home.
+  auto_discover_lan:
+    name: Rozpoznawanie urządzeń
+    description: Korzystaj z urządzeń już rozpoznanych przez Home Assistanta.
+  auto_sync_topology:
+    name: Synchronizacja pomieszczeń
+    description: Pozostaw wyłączoną. Nazwy i przypisania pomieszczeń zmienisz w Iconic Home.

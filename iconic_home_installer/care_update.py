@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Callable
 from care_runtime import atomic, canonical, decode
 
+UPDATE_LOCK = Path("/data/software_maintenance.lock")
+
 
 class DispatchUnknown(Exception):
     """A physical dispatch may have occurred. Reconcile readback without another restart."""
@@ -87,7 +89,7 @@ def extract_bundle(archive: Path, stage: Path) -> None:
 
 def maintenance_allowed(current: str | None, window: Callable[[], bool] | None) -> bool:
     if current is None:
-        return True  # Explicit first installation has no prior Iconic Home installation to upgrade.
+        return False  # First installation only stages files; it never grants an HA restart.
     if window is None:
         return False
     try:
@@ -98,12 +100,17 @@ def maintenance_allowed(current: str | None, window: Callable[[], bool] | None) 
 
 def reconcile(destination: Path, health: Callable[[], bool], restart: Callable[[], bool],
               allow_resume: bool = True, maintenance_window: Callable[[], bool] | None = None) -> str | None:
-    """Finish the durable update obligation after an interrupted process, never discard its backup."""
+    """Finish only an owner-window update; startup has no restart authority."""
+    from care_bootstrap import blocked
+    if blocked(destination):
+        return "recovery_paused"
     receipt = destination.parent / ".iconic_home_update.json"
     backup = destination.with_name(destination.name + ".rollback")
     if not receipt.exists():
         return None
     status = json.loads(receipt.read_text())
+    if status.get("from") is None:
+        return "recovery_paused"  # Legacy first-install receipts cannot authorize a restart.
     if status.get("state") not in {"staged", "checking"}:
         return None
     if status.get("from") is not None and not allow_resume:
@@ -144,9 +151,14 @@ def reconcile(destination: Path, health: Callable[[], bool], restart: Callable[[
 def install(stage: Path, destination: Path, target: str, manifest: dict, public_key: str,
             auto_update: bool, health: Callable[[], bool], restart: Callable[[], bool],
             maintenance_window: Callable[[], bool] | None = None) -> str:
+    from care_bootstrap import blocked
+    if blocked(destination):
+        return "deferred_maintenance"
     current = None
     if destination.exists():
         current = json.loads((destination / "manifest.json").read_text())["version"]
+    if current is None:
+        return "manual_installation_required"
     if not should_install(current, target, auto_update):
         return "unchanged"
     if not maintenance_allowed(current, maintenance_window):
@@ -211,68 +223,20 @@ def install(stage: Path, destination: Path, target: str, manifest: dict, public_
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", type=Path)
-    parser.add_argument("--archive", type=Path)
-    parser.add_argument("--recover", action="store_true")
+    """Compatibility diagnostics only. Startup cannot dispatch a restart."""
+    parser = argparse.ArgumentParser(description="Updates require the native maintenance worker. Initial files use care_bootstrap.")
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--manifest", type=Path, default=Path("/release-manifest.json"))
-    parser.add_argument("--public-key", type=Path, default=Path("/release-public-key.txt"))
+    parser.add_argument("--recover", action="store_true")
     args = parser.parse_args()
-    options = json.loads(Path("/data/options.json").read_text()) if Path("/data/options.json").exists() else {}
-    installed = args.destination / "manifest.json"
-    current = json.loads(installed.read_text())["version"] if installed.exists() else None
-    if args.preflight:
-        receipt = args.destination.parent / ".iconic_home_update.json"
-        previous = json.loads(receipt.read_text()) if receipt.exists() else {}
-        if previous.get("to") == args.target and previous.get("state") in {"failed", "rolled_back", "rollback_unconfirmed"}:
-            return 3
-        requested = should_install(current, args.target, options.get("auto_update") is True)
-        # Startup alone has no authority to restart an occupied home. The signed Care
-        # worker supplies the current native interlock adapter for an approved window.
-        if requested and not maintenance_allowed(current, None):
-            print("[Iconic Home] Update deferred: an approved maintenance window is required.", flush=True)
-            return 3
-        return 0 if requested else 3
-    if args.stage is None and not args.recover:
-        return 2
-    from care_agent import api_call, get_supervisor_token
-    token = get_supervisor_token()
-    def restart() -> bool:
-        code, _ = api_call(token, "POST", "services/homeassistant/restart", {})
-        return code in (200, 201)
-    def health() -> bool:
-        # Observe the restart boundary before accepting readiness, not the pre-restart process.
-        saw_down = False
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            try:
-                code, entries = api_call(token, "GET", "config/config_entries/entry")
-                if code != 200:
-                    saw_down = True
-                if code == 200 and isinstance(entries, list) and saw_down:
-                    iconic = [e for e in entries if e.get("domain") == "iconic_home" and not e.get("disabled_by")]
-                    if iconic and all(e.get("state") == "loaded" for e in iconic):
-                        return True
-                    if current is None and not iconic:
-                        check, handlers = api_call(token, "GET", "config/config_entries/flow_handlers")
-                        if check == 200 and isinstance(handlers, list) and "iconic_home" in handlers:
-                            return True
-            except Exception:
-                saw_down = True
-            time.sleep(.5)
-        return False
-    if args.recover:
-        result = reconcile(args.destination, health, restart, options.get("auto_update") is True)
-        return 0 if result in {None, "verified", "rolled_back", "unchanged", "recovery_paused"} else 1
-    if args.archive is not None:
-        extract_bundle(args.archive, args.stage)
-    result = install(args.stage, args.destination, args.target, json.loads(args.manifest.read_text()),
-                     args.public_key.read_text().strip(), options.get("auto_update") is True, health, restart)
-    print("[Iconic Home] Component update:", result, flush=True)
-    return 0 if result in {"verified", "unchanged", "rolled_back", "deferred_maintenance"} else 1
+    version(args.target)
+    from care_bootstrap import blocked
+    if blocked(args.destination):
+        print("[Iconic Home] Prepared files await manual activation or review; startup performs no recovery writes.", flush=True)
+        return 3
+    print("[Iconic Home] File installation uses the explicit one-time action. Later updates require a native maintenance window.", flush=True)
+    return 3
 
 
 if __name__ == "__main__":

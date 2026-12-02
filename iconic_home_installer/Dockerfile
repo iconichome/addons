@@ -7,6 +7,7 @@ COPY care_agent.py /care_agent.py
 COPY care_runtime.py /care_runtime.py
 COPY delegation_policy.py /delegation_policy.py
 COPY care_update.py /care_update.py
+COPY care_bootstrap.py /care_bootstrap.py
 COPY care_maintenance.py /care_maintenance.py
 COPY care_registry.py /care_registry.py
 COPY registry_policy.py /registry_policy.py

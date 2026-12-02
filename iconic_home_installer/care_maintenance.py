@@ -13,12 +13,14 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 import software_maintenance as policy
 from care_runtime import atomic, canonical, decode, pinned_policy_key
+from care_update import UPDATE_LOCK
+import care_bootstrap
 
 JOURNAL = Path("/data/software_maintenance.json")
 MANIFEST = Path("/release-manifest.json")
 PUBLIC_KEY = Path("/release-public-key.txt")
 ARCHIVE = Path("/integration.tar.gz")
-LOCK = Path("/data/software_maintenance.lock")
+LOCK = UPDATE_LOCK
 PATH = "services/iconic_home/software_maintenance?return_response"
 
 
@@ -133,16 +135,26 @@ def live_entry(agent, cfg, entry, state):
 
 
 def observe(agent, token, cfg, entry, state, options, journal):
+    destination = cfg / "custom_components/iconic_home"
+    if care_bootstrap.blocked(destination):
+        try:
+            care_bootstrap.observe_loaded(agent, token, cfg, entry, state)
+        except Exception:
+            pass  # An unavailable old runtime never proves manual activation.
     try:
         release, _ = candidate()
         release_id = hashlib.sha256(canonical(release["payload"])).hexdigest()
     except Exception:
         release_id = None
-    local = bool(options.get("auto_update") is True and live_entry(agent, cfg, entry, state)
+    bootstrap_pending = care_bootstrap.blocked(destination)
+    local = bool(not bootstrap_pending and options.get("auto_update") is True and live_entry(agent, cfg, entry, state)
                  and pinned_policy_key(options, state))
     result = {"schema": "home-software-maintenance-edge/1", "supported": False, "ready": False,
               "code": "update_required", "auto_update": local, "version": disk_version(cfg),
               "release_id": release_id, "boot_id": None}
+    if bootstrap_pending:
+        result.update(code="update_required", version=care_bootstrap.pending_version(destination))
+        return result  # Disk staging alone is not a loaded component or a restart grant.
     if not local and journal.cache(state) is None:
         result["code"] = "local_updates_disabled"
         return result  # No maintenance request/ACK exists; no HA call is needed.
@@ -209,7 +221,8 @@ class Adapter:
 
     def current(self):
         options = self.agent.load_options()
-        return options.get("auto_update") is True and live_entry(self.agent, self.cfg, self.entry, self.state)
+        return (not care_bootstrap.blocked(self.cfg / "custom_components/iconic_home")
+                and options.get("auto_update") is True and live_entry(self.agent, self.cfg, self.entry, self.state))
 
     def refresh_permit(self):
         # The same authenticated channel rechecks current owner consent and revocation.
@@ -218,7 +231,7 @@ class Adapter:
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
             raise ValueError("maintenance_origin")
         edge = native(self.agent, self.token, self.state, "status")
-        body = {"protocol": "ha-care/2", "addon_version": "1.8.0", "supports_commands": ["ha-care/2", "maintenance.window.v1"],
+        body = {"protocol": "ha-care/2", "addon_version": "1.9.0", "supports_commands": ["ha-care/2", "maintenance.window.v1"],
                 "request_id": str(uuid.uuid4()), **{k: self.state[k] for k in policy.BINDING},
                 "maintenance": {"schema": "home-software-maintenance-edge/1", "auto_update": self.current(),
                                 "release_id": self.record["release_id"],
@@ -305,16 +318,19 @@ def run_update(agent, token, cfg, entry, state, options, journal, envelope):
     prior = journal.operation(state, permit["window_id"])
     if prior is not None and not (prior.get("status") == "deferred" and prior.get("dispatched") is False):
         return  # Reconciliation uses readback, never repeats a dispatched updater.
-    if options.get("auto_update") is not True or not live_entry(agent, cfg, entry, state):
+    if (care_bootstrap.blocked(cfg / "custom_components/iconic_home")
+            or options.get("auto_update") is not True or not live_entry(agent, cfg, entry, state)):
         return
     destination = cfg / "custom_components/iconic_home"
     if disk_version(cfg) != permit["from_version"] or not destination.is_dir():
-        return  # Initial bootstrap remains the explicit existing installer path.
+        return  # First installation and legacy bootstrap stage only; they never restart HA.
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with LOCK.open("a+") as lock:
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            return
+        if care_bootstrap.blocked(destination):
             return
         if shutil.disk_usage(destination.parent).free < 32000000:
             return

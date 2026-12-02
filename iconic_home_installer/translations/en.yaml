@@ -1,7 +1,23 @@
 configuration:
+  bootstrap_action:
+    name: Prepare version 1.4.0 once
+    description: >-
+      For an older installation, choose stage-1.4.0, save and restart only
+      this add-on. Once the files are ready, restart Home Assistant yourself
+      at a convenient time. none leaves the installation unchanged.
+      restore-before-1.4.0 restores the saved files before activation is
+      confirmed. This choice never permits future automatic updates.
   auto_update:
-    name: "Automatic integration updates"
-    description: "Automatically keep Iconic Home updated in Home Assistant."
+    name: Automatic updates
+    description: >-
+      Updates also need an approved window in Iconic Home Care.
+      The one-time preparation of an older installation works with this off.
   auto_heal_bridges:
-    name: "Automatic LAN bridge recovery"
-    description: "Recover local bridges (e.g. Satel Integra, ESPHome, UPnP) via Home Assistant's native reconfigure/reload API when a router reassigns their IP."
+    name: Device care
+    description: Allow supported repairs for the devices you selected in Iconic Home Care.
+  auto_discover_lan:
+    name: Recognize devices
+    description: Use devices already discovered by Home Assistant.
+  auto_sync_topology:
+    name: Room synchronization
+    description: Leave this off. Names and room assignments are managed in Iconic Home.
