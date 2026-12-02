@@ -1,8 +1,12 @@
-# Iconic Home — Official Home Assistant Add-ons (`v1.2.0`)
+# Iconic Home for Home Assistant
 
-Official Home Assistant OS companion add-on repository for **[Iconic Home](https://iconichome.io)**:
-- Zero-touch installation & updates for the `iconic_home` integration (`v1.1.0`).
-- Optional HAOS Local Bridge Care Agent (`auto_heal_bridges`) using Home Assistant's native Supervisor Config Flow API to recover local bridges (such as Satel Integra ETHM-1 and ESPHome) after router DHCP IP reassignment.
+Official Home Assistant OS companion for **[Iconic Home](https://iconichome.io)**.
+
+The **Iconic Home Care 1.7.0** add-on installs the signed **Iconic Home 1.2.0** integration. Pair your home through the normal Iconic Home sign-in and approval flow. The integration establishes its policy trust during that pairing automatically.
+
+Device care follows the owner's selected devices and separate care permission. Supported local integrations can be recovered from temporary connection failures, with a durable operation history and a check of the resulting Home Assistant state.
+
+Each release is verified before installation, and the previous integration is retained for recovery. Upgrades of an existing installation require a current owner-approved maintenance window. This candidate keeps those upgrades deferred while the window approval flow is being completed; enabling the local update option alone does not restart Home Assistant.
 
 [![Add Iconic Home Add-on Repository](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Ficonichome%2Faddons)
 

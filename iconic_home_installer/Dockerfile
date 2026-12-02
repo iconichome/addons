@@ -4,6 +4,12 @@ FROM ${BUILD_FROM}
 RUN apk add --no-cache curl jq python3 py3-aiohttp py3-cryptography
 
 COPY care_agent.py /care_agent.py
+COPY care_runtime.py /care_runtime.py
+COPY delegation_policy.py /delegation_policy.py
+COPY care_update.py /care_update.py
+COPY integration.tar.gz /integration.tar.gz
+COPY release-manifest.json /release-manifest.json
+COPY release-public-key.txt /release-public-key.txt
 COPY run.sh /run.sh
 RUN chmod a+x /run.sh /care_agent.py
 

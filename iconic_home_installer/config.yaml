@@ -1,7 +1,7 @@
-name: "Iconic Home Bridge Installer"
-description: "Installs & updates Iconic Home (iconic_home), heals local LAN bridges, discovers Broadlink/eWeLink/Multi-gang sub-devices & syncs room topology."
+name: "Iconic Home Care"
+description: "Connects Iconic Home with Home Assistant and provides device care within your approved scope. Signed installation and verified recovery."
 url: "https://github.com/iconichome/addons"
-version: "1.6.1"
+version: "1.7.0"
 slug: "iconic_home_installer"
 init: false
 arch:
@@ -15,10 +15,10 @@ supervisor_api: true
 map:
   - homeassistant_config:rw
 options:
-  auto_update: true
+  auto_update: false
   auto_heal_bridges: true
   auto_discover_lan: true
-  auto_sync_topology: true
+  auto_sync_topology: false
 schema:
   auto_update: bool
   auto_heal_bridges: bool
