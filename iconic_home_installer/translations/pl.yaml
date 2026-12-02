@@ -1,11 +1,11 @@
 configuration:
   bootstrap_action:
-    name: Jednorazowe przygotowanie wersji 1.5.0
+    name: Jednorazowe przygotowanie wersji 1.5.1
     description: >-
-      Dla starszej instalacji wybierz stage-1.5.0, zapisz i uruchom ponownie
+      Dla starszej instalacji wybierz stage-1.5.1, zapisz i uruchom ponownie
       tylko dodatek. Pliki będą gotowe; Home Assistanta uruchomisz ponownie
       samodzielnie w dogodnej chwili. none pozostawia instalację bez zmian.
-      restore-before-1.5.0 przywraca zachowaną kopię przed potwierdzeniem
+      restore-before-1.5.1 przywraca zachowaną kopię przed potwierdzeniem
       nowej wersji. Ta zgoda nie obejmuje przyszłych aktualizacji.
   auto_update:
     name: Automatyczne aktualizacje

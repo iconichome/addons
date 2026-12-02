@@ -439,7 +439,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             import care_maintenance
             maintenance_journal = care_maintenance.Journal()
             maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
-            envelope = {"protocol": SCHEMA, "addon_version": "1.10.1", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
+            envelope = {"protocol": SCHEMA, "addon_version": "1.10.2", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
                         "generation": state["generation"], "selection_revision": state["selection_revision"],
                         "selection_hash": state["selection_hash"],

@@ -99,7 +99,7 @@ def test_exact_stage_with_auto_update_false_is_durable_once_and_retains_source(t
     assert result["restart_requested"] is False
     assert len(source_moves) == 2
     assert bootstrap._files(bootstrap._backup(f.target)) == before
-    assert json.loads((f.target / "manifest.json").read_text())["version"] == "1.5.0"
+    assert json.loads((f.target / "manifest.json").read_text())["version"] == "1.5.1"
     row = bootstrap.record(f.target)
     assert row["binding"]["generation"] == 2 and row["action"] == bootstrap.STAGE_ACTION
     assert f.options["auto_update"] is False
@@ -108,7 +108,7 @@ def test_exact_stage_with_auto_update_false_is_durable_once_and_retains_source(t
     assert len(source_moves) == 2
 
 
-@pytest.mark.parametrize("action", ["stage-1.4.0", "restore-before-1.4.0", "stage-1.6.0", "latest", True, "https://example.test/release"])
+@pytest.mark.parametrize("action", ["stage-1.4.0", "restore-before-1.4.0", "stage-1.5.0", "restore-before-1.5.0", "stage-1.6.0", "latest", True, "https://example.test/release"])
 def test_open_ended_or_future_action_has_no_authority(tmp_path, monkeypatch, action):
     f = fixture(tmp_path, monkeypatch)
     f.options["bootstrap_action"] = action
@@ -129,7 +129,7 @@ def test_first_install_stages_without_ha_and_never_uses_restart_capable_updater(
     monkeypatch.setattr(care_agent, "get_supervisor_token", forbidden)
     result = f.call()
     assert result["state"] == "files_staged_awaiting_manual_restart"
-    assert bootstrap.record(f.target)["action"] == "initial-1.5.0"
+    assert bootstrap.record(f.target)["action"] == "initial-1.5.1"
     assert bootstrap.record(f.target)["source_files"] is None
     assert not bootstrap._backup(f.target).exists()
     assert f.call() == result
@@ -308,7 +308,7 @@ def test_disk_staging_is_not_loaded_success(tmp_path, monkeypatch, invalid):
         calls.append((method, path, body))
         if method == "POST":
             assert body["operation"] == "status", "activation verification is read-only"
-            return 200, {"service_response": {"version": "1.1.0" if invalid == "old_version" else "1.5.0",
+            return 200, {"service_response": {"version": "1.1.0" if invalid == "old_version" else "1.5.1",
                         "supported": invalid != "unsupported", "ready": False, "boot_id": str(uuid.uuid4())}}
         return 200, [{**f.entry, "state": "setup_retry" if invalid == "unloaded" else "loaded"}]
     if invalid == "binding":
@@ -329,7 +329,7 @@ def test_read_only_native_loaded_evidence_settles_activation_with_auto_update_of
         calls.append((method, path, body))
         if method == "POST":
             assert path == care_maintenance.PATH and body["operation"] == "status"
-            return 200, {"service_response": {"version": "1.5.0", "boot_id": boot_id,
+            return 200, {"service_response": {"version": "1.5.1", "boot_id": boot_id,
                         "supported": True, "ready": False}}  # No approved update window is required for a read.
         assert path == "config/config_entries/entry"
         return 200, [{**f.entry, "state": "loaded"}]
@@ -388,7 +388,7 @@ def test_activation_repair_is_same_identity_monotonic_and_read_only(tmp_path, mo
         calls.append((method, path, body))
         if method == "POST":
             assert body["operation"] == "status"
-            return 200, {"service_response":{"version":"1.5.0", "supported":True,
+            return 200, {"service_response":{"version":"1.5.1", "supported":True,
                                              "ready":False, "boot_id":str(uuid.uuid4())}}
         assert path == "config/config_entries/entry"
         if change == "changes_during_read":
@@ -418,35 +418,36 @@ def test_read_only_repair_does_not_relax_exact_restore_binding(tmp_path, monkeyp
     assert bootstrap.record(f.target)["binding"]["generation"] == 2
 
 
-def test_previous_14_receipt_is_read_only_and_never_approves_15_files(tmp_path, monkeypatch):
-    # Produce a genuine signed old-version stage/receipt, as the published Care1.9 did.
+@pytest.mark.parametrize("old_version", ["1.4.0", "1.5.0"])
+def test_previous_receipt_is_read_only_and_never_approves_new_files(tmp_path, monkeypatch, old_version):
+    # Produce a genuine signed historical stage/receipt from an earlier Care release.
     with monkeypatch.context() as old:
-        old.setattr(bootstrap, "TARGET", "1.4.0")
-        old.setattr(bootstrap, "STAGE_ACTION", "stage-1.4.0")
-        old.setattr(bootstrap, "RESTORE_ACTION", "restore-before-1.4.0")
+        old.setattr(bootstrap, "TARGET", old_version)
+        old.setattr(bootstrap, "STAGE_ACTION", "stage-" + old_version)
+        old.setattr(bootstrap, "RESTORE_ACTION", "restore-before-" + old_version)
         f = fixture(tmp_path, old)
-        f.options["bootstrap_action"] = "stage-1.4.0"
+        f.options["bootstrap_action"] = "stage-" + old_version
         old_result = f.call()
     monkeypatch.setattr(bootstrap, "LOCK", f.lock)
     before = bootstrap._files(f.target)
-    assert bootstrap.TARGET == "1.5.0" and old_result["target"] == "1.4.0"
+    assert bootstrap.TARGET == "1.5.1" and old_result["target"] == old_version
     assert f.call()["state"] == "explicit_version_required"
     assert bootstrap._files(f.target) == before
-    f.options["bootstrap_action"] = "stage-1.5.0"
+    f.options["bootstrap_action"] = "stage-1.5.1"
     assert f.call() == old_result and bootstrap._files(f.target) == before
-    f.options["bootstrap_action"] = "restore-before-1.5.0"
+    f.options["bootstrap_action"] = "restore-before-1.5.1"
     assert f.call()["state"] == "restore_unavailable" and bootstrap._files(f.target) == before
     calls = []
     def api(token, method, path, body=None):
         calls.append((method, path))
         if method == "POST":
             assert body["operation"] == "status"
-            return 200, {"service_response": {"version": "1.4.0", "supported": True,
+            return 200, {"service_response": {"version": old_version, "supported": True,
                         "ready": False, "boot_id": str(uuid.uuid4())}}
         return 200, [{**f.entry, "state": "loaded"}]
     assert bootstrap.observe_loaded(SimpleNamespace(api_call=api), "synthetic", f.cfg, f.entry, f.state)
     assert len(calls) == 2 and not bootstrap.blocked(f.target)
-    assert bootstrap.record(f.target)["target"] == "1.4.0"
+    assert bootstrap.record(f.target)["target"] == old_version
     assert bootstrap.record(f.target)["request_id"] == old_result["request_id"]
-    f.options["bootstrap_action"] = "stage-1.5.0"
+    f.options["bootstrap_action"] = "stage-1.5.1"
     assert f.call()["state"] == "activated" and bootstrap._files(f.target) == before
