@@ -116,7 +116,7 @@ def test_http_accepted_reload_is_unknown_until_readback(tmp_path):
     assert sum(path.endswith("/reload") for _, path in calls) == 1
 
 
-def zha_fixture(tmp_path):
+def zha_fixture(tmp_path, monkeypatch):
     import care_commissioning as commissioning
     storage = tmp_path / ".storage"; storage.mkdir(exist_ok=True)
     devices = [{"id": "coordinator", "config_entries": ["zha-loaded"], "identifiers": [["zha", "00:11:22:33:44:55:66:77"]], "via_device_id": None},
@@ -131,13 +131,39 @@ def zha_fixture(tmp_path):
                {"entry_id": "mqtt", "domain": "mqtt", "state": "loaded"}]
     state = {"installation_id": "home-one", "generation": 8, "selection_revision": 1,
              "selection_hash": "a" * 64, "selection": [{"entity_id": "light.one"}]}
-    target, reason = commissioning.target(tmp_path, entries, state)
+    native = {"ieee": "00:11:22:33:44:55:66:77", "device_reg_id": "coordinator", "nwk": 0, "active_coordinator": True}
+    async def read_native(*args):return dict(native)
+    monkeypatch.setattr(commissioning, "read_coordinator", read_native)
+    target, reason = commissioning.target(tmp_path, entries, state, coordinator=native)
     assert reason == "ready"
     return commissioning, devices, entities, save, entries, state, target
 
 
+
+def test_native_ha_2026_11_device_registry_ownership_is_supported(tmp_path, monkeypatch):
+    mod, devices, _, save, entries, state, expected = zha_fixture(tmp_path, monkeypatch)
+    # HA 2026.11.2 DeviceEntry.as_storage_fragment uses singular config_entry_id.
+    for device in devices:
+        device["config_entry_id"] = device.pop("config_entries")[0]
+    save()
+    observed, reason = mod.target(tmp_path, entries, state, coordinator=asyncio.run(mod.read_coordinator("synthetic")))
+    assert reason == "ready", reason
+    assert observed == expected
+    # An orphan root is not the active coordinator; the live gateway identity remains decisive.
+    devices.append({"id":"orphan","config_entry_id":"zha-loaded","identifiers":[["zha","aa:11:22:33:44:55:66:77"]],"via_device_id":None})
+    baseline=[x["id"] for x in devices]
+    devices.append({"id":"native-new","config_entry_id":"zha-loaded","identifiers":[["zha","bb:11:22:33:44:55:66:77"]],"via_device_id":"coordinator"})
+    save()
+    raw=json.loads((tmp_path/".storage"/"core.entity_registry").read_text())
+    raw["data"]["entities"].append({"entity_id":"light.native_new","device_id":"native-new","config_entry_id":"zha-loaded","capabilities":{"supported_color_modes":["brightness"]}})
+    (tmp_path/".storage"/"core.entity_registry").write_text(json.dumps(raw))
+    assert mod.target(tmp_path,entries,state,coordinator=asyncio.run(mod.read_coordinator("synthetic")))[0]==expected
+    candidates=mod.new_lights(tmp_path,{"baseline_device_ids":baseline,"target":expected})
+    assert len(candidates)==1 and candidates[0]["entities"][0]["entity_id"]=="light.native_new"
+
+
 def test_pairing_deadline_is_durable_before_open_and_closure_is_not_renewal(tmp_path, monkeypatch):
-    mod, devices, entities, save, entries, state, target = zha_fixture(tmp_path)
+    mod, devices, entities, save, entries, state, target = zha_fixture(tmp_path, monkeypatch)
     clock = [int(time.time())]; monkeypatch.setattr(mod.time, "time", lambda: clock[0])
     journal = care.Journal(tmp_path / "journal.json")
     d = {**directive(["permit_join"]), "permit_join_seconds": 120, "permit_join_target": target}
@@ -174,14 +200,14 @@ def test_pairing_deadline_is_durable_before_open_and_closure_is_not_renewal(tmp_
     asyncio.run(mod.close_windows(recovered, "synthetic-token", api, tmp_path))
     assert calls == [("services/zha/permit", {"duration": 120, "ieee": target["ieee"]}),
                      ("services/zha/permit", {"duration": 0, "ieee": target["ieee"]})]
-    edge = mod.edge(tmp_path, entries, state, recovered)
+    edge = mod.edge(tmp_path, entries, state, recovered, asyncio.run(mod.read_coordinator("synthetic")))
     assert edge["session"]["phase"] == "closed" and edge["session"]["evidence"] == "bounded_expiry"
     assert "baseline_device_ids" not in edge["session"]
 
 
 @pytest.mark.parametrize("reason", ["two_loaded", "missing_ieee", "no_anchor", "wrong_target", "unsigned_target", "duration", "scope", "pause", "mixed_actions"])
-def test_targeted_pairing_refuses_ambiguous_stale_or_unapproved_scope(tmp_path, reason):
-    mod, devices, entities, save, entries, state, target = zha_fixture(tmp_path)
+def test_targeted_pairing_refuses_ambiguous_stale_or_unapproved_scope(tmp_path, monkeypatch, reason):
+    mod, devices, entities, save, entries, state, target = zha_fixture(tmp_path, monkeypatch)
     d = {**directive(["permit_join"]), "permit_join_seconds": 120, "permit_join_target": target}
     policy = {"expires_at": int(time.time()) + 30, "permit_join_seconds": 120, "permit_join_target": target,
               "observation_scope": "new_zha_light_metadata", "issued_at": int(time.time()), "observation_until": int(time.time()) + 1800}
@@ -203,8 +229,8 @@ def test_targeted_pairing_refuses_ambiguous_stale_or_unapproved_scope(tmp_path, 
     assert all(method != "POST" for method, _, _ in calls)
 
 
-def test_pairing_policy_signature_binds_exact_coordinator_and_scope(tmp_path):
-    mod, _, _, _, _, state, target = zha_fixture(tmp_path)
+def test_pairing_policy_signature_binds_exact_coordinator_and_scope(tmp_path, monkeypatch):
+    mod, _, _, _, _, state, target = zha_fixture(tmp_path, monkeypatch)
     now = int(time.time());d = {**directive(["permit_join"]), "permit_join_seconds": 120, "permit_join_target": target}
     p = {"schema": "ha-care-policy/2", **{k: state[k] for k in mod.BINDING}, "autonomy_mode": "advisor", "issued_at": now,
          "expires_at": now + 30, "directive_id": d["id"], "actions": d["actions"], "writes_enabled": True,
@@ -218,7 +244,7 @@ def test_pairing_policy_signature_binds_exact_coordinator_and_scope(tmp_path):
 
 
 def test_pairing_close_refuses_replaced_coordinator_and_retries_only_zero(tmp_path, monkeypatch):
-    mod, devices, _, save, entries, state, target = zha_fixture(tmp_path)
+    mod, devices, _, save, entries, state, target = zha_fixture(tmp_path, monkeypatch)
     clock = [int(time.time())];monkeypatch.setattr(mod.time, "time", lambda: clock[0])
     journal = care.Journal(tmp_path / "journal.json");calls = []
     d = {**directive(["permit_join"]), "permit_join_seconds": 120, "permit_join_target": target}
@@ -239,7 +265,7 @@ def test_pairing_close_refuses_replaced_coordinator_and_retries_only_zero(tmp_pa
 @pytest.mark.parametrize("revocation", ["consent", "selection", "option"])
 def test_commissioning_revocation_closes_without_observing_or_retaining_new_metadata(tmp_path, monkeypatch, revocation):
     from types import SimpleNamespace
-    mod, devices, entities, save, entries, state, target = zha_fixture(tmp_path)
+    mod, devices, entities, save, entries, state, target = zha_fixture(tmp_path, monkeypatch)
     now = int(time.time());journal = care.Journal(tmp_path / "journal.json")
     d = {**directive(["permit_join"]), "permit_join_seconds": 120, "permit_join_target": target}
     p = {"issued_at": now, "expires_at": now + 30, "observation_until": now + 1800, "permit_join_seconds": 120,
@@ -269,7 +295,7 @@ def test_commissioning_revocation_closes_without_observing_or_retaining_new_meta
 
 
 def test_commissioning_retention_removes_candidate_identity_baseline_and_closed_target(tmp_path, monkeypatch):
-    mod, _, _, _, entries, state, target = zha_fixture(tmp_path)
+    mod, _, _, _, entries, state, target = zha_fixture(tmp_path, monkeypatch)
     clock=[int(time.time())];monkeypatch.setattr(mod.time,"time",lambda:clock[0])
     journal=care.Journal(tmp_path / "journal.json")
     d={**directive(["permit_join"]),"permit_join_seconds":120,"permit_join_target":target}
@@ -293,6 +319,62 @@ def test_commissioning_retention_removes_candidate_identity_baseline_and_closed_
     asyncio.run(mod.close_windows(recovered, "synthetic", no_effect, tmp_path))
     asyncio.run(care.close_expired_pairing(recovered, "synthetic", no_effect))
     assert recovered.data["pairing"]["home-one"]["phase"] == "closed"
+
+
+
+@pytest.mark.parametrize("reason", ["missing", "inactive", "duplicate", "wrong_ieee", "wrong_device", "wrong_nwk", "foreign_owner", "conflicting_owner", "revoked_during_read"])
+def test_live_zha_identity_is_required_at_the_only_open_effect(tmp_path, monkeypatch, reason):
+    mod, devices, _, save, entries, state, target = zha_fixture(tmp_path, monkeypatch)
+    native = asyncio.run(mod.read_coordinator("synthetic"));current = [True]
+    if reason == "inactive":native["active_coordinator"] = False
+    if reason == "wrong_ieee":native["ieee"] = "99:11:22:33:44:55:66:77"
+    if reason == "wrong_device":native["device_reg_id"] = "foreign"
+    if reason == "wrong_nwk":native["nwk"] = 1
+    if reason == "foreign_owner":devices[0]["config_entry_id"] = "foreign";devices[0].pop("config_entries");save()
+    if reason == "conflicting_owner":devices[0]["config_entry_id"] = "foreign";save()
+    async def read_native(*args):
+        if reason == "revoked_during_read":current[0] = False
+        return None if reason == "missing" else mod.coordinator_from_native_devices([native, native] if reason == "duplicate" else [native])
+    monkeypatch.setattr(mod, "read_coordinator", read_native)
+    now = int(time.time());d={**directive(["permit_join"]),"permit_join_seconds":120,"permit_join_target":target}
+    policy={"issued_at":now,"expires_at":now+30,"observation_until":now+1800,"permit_join_seconds":120,
+            "permit_join_target":target,"observation_scope":"new_zha_light_metadata"}
+    calls=[]
+    def api(token, method, path, body=None):calls.append(method);return 200, entries
+    journal=care.Journal(tmp_path / "journal.json")
+    result=asyncio.run(mod.open_window(d,policy,state,tmp_path,"synthetic",api,journal,lambda:current[0]))
+    assert result["state"] in {"unsupported", "failed"}
+    assert "POST" not in calls and not journal.data["pairing"]
+
+
+@pytest.mark.parametrize("failure", [None,"auth","message_id","not_success","duplicate","transport"])
+def test_native_zha_websocket_identity_has_one_fixed_read_and_no_radio_commands(failure):
+    import care_commissioning as mod
+    native={"ieee":"00:11:22:33:44:55:66:77","device_reg_id":"coordinator","active_coordinator":True,"nwk":0,
+            "name":"local only","neighbors":[{"ieee":"private neighbor"}]}
+    auth={"type":"auth_invalid" if failure=="auth" else "auth_ok"}
+    result={"type":"result","id":2 if failure=="message_id" else 1,"success":failure!="not_success",
+            "result":[native,native] if failure=="duplicate" else [native]}
+    replies=iter([{"type":"auth_required"},auth,result]);sent=[];closed=[]
+    class Socket:
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):closed.append(True)
+        async def receive_json(self):
+            if failure=="transport":raise TimeoutError()
+            return next(replies)
+        async def send_json(self,value):sent.append(value)
+    class Client:
+        def ws_connect(self,url,**kwargs):
+            assert url=="ws://supervisor/core/websocket"
+            assert kwargs=={"headers":{"Authorization":"Bearer synthetic"},"max_msg_size":1024*1024}
+            return Socket()
+    observed=asyncio.run(mod.read_coordinator("synthetic",Client()))
+    if failure is None:
+        assert observed=={k:native[k] for k in ("ieee","device_reg_id","active_coordinator","nwk")}
+    else:assert observed is None
+    assert closed==[True]
+    assert all(x["type"] in {"auth","zha/devices"} for x in sent)
+    assert [x for x in sent if x["type"]=="zha/devices"] == ([] if failure in {"auth","transport"} else [{"id":1,"type":"zha/devices"}])
 
 
 def release(tmp_path, version="1.2.0"):

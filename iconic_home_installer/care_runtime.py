@@ -451,8 +451,10 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             maintenance_journal = care_maintenance.Journal()
             maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
             entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
-            commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal)
-            envelope = {"protocol": SCHEMA, "addon_version": "1.10.3", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
+            native_coordinator = await care_commissioning.read_coordinator(token, session) if entries_code == 200 and isinstance(live_entries, list) and any(
+                isinstance(x, dict) and x.get("domain") == "zha" and x.get("state") == "loaded" for x in live_entries) else None
+            commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal, native_coordinator)
+            envelope = {"protocol": SCHEMA, "addon_version": "1.10.4", "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
                         "generation": state["generation"], "selection_revision": state["selection_revision"],
                         "selection_hash": state["selection_hash"],

@@ -1,4 +1,4 @@
-# Iconic Home Care 1.10.3
+# Iconic Home Care 1.10.4
 
 ## Connect your home
 
@@ -78,7 +78,7 @@ Disabling local write access pauses care effects. The Care view uses the add-on'
 
 ## Guided introduction of one ZHA light
 
-Care 1.10.3 adds a targeted commissioning capability while retaining the signed Iconic Home 1.5.1 component unchanged. Open the **one light introduction** in Iconic Home. The guided join step is offered only when Care reports exactly one loaded ZHA entry, a native coordinator IEEE identity and a selected entity anchored to that network. Inactive ZHA entries are not treated as active networks or automatically diagnosed as failures. Other protocols remain available through their normal Home Assistant setup; this workflow does not open MQTT or every coordinator.
+Care 1.10.4 adds a targeted commissioning capability while retaining the signed Iconic Home 1.5.1 component unchanged. Open the **one light introduction** in Iconic Home. The guided join step is offered only when Care reports exactly one loaded ZHA entry, a native coordinator IEEE identity and a selected entity anchored to that network. Inactive ZHA entries are not treated as active networks or automatically diagnosed as failures. Other protocols remain available through their normal Home Assistant setup; this workflow does not open MQTT or every coordinator.
 
 The owner separately approves a 120-second join request and observation of new light metadata. The signed request binds the current home, generation, selection, coordinator, fixed duration and observation deadline. Care journals the closure obligation before sending the one ZHA request. A lost reply or process restart never reopens the window. Closing sends only duration zero to the same freshly identified coordinator. The UI distinguishes request acceptance and bounded expiry from an independent measurement of the radio state.
 
@@ -87,3 +87,14 @@ Only new native device-registry children of this coordinator with enabled light 
 Candidate observation checks current local consent, generation, selection and care options both before reading and before saving. Revocation or a local pause allows only the narrowing close request and discards candidate metadata. Candidate names, IEEE identifiers and baseline IDs have an 1800-second retention deadline. The existing Care poll and owner workflow erase expired metadata on their next activity; a stopped/offline process cannot run cleanup until it resumes. Minimal closure/idempotency metadata remains, and a still-unconfirmed local close retains only the original target needed to request closure. Home disconnection and native customer erasure use the existing generation-scoped Guardian purge. Private export contains only workflow times, closure evidence and already selected approved entity references, never unselected candidates or baseline identifiers.
 
 No network join, reset sequence, relay test or physical commissioning has been performed by the isolated qualification suite. A real device may be introduced only through the visible owner approvals above.
+
+Care 1.10.4 reads the active coordinator from Home Assistant's read-only `zha/devices`
+WebSocket response. Its native `active_coordinator`, IEEE, registry ID and network
+address zero must match the one loaded ZHA entry and its device registry. A missing
+or conflicting live identity disables the window; there is no name, root-device,
+port-scan or network-settings fallback. The adapter understands Home Assistant
+2026.11's singular `config_entry_id` storage and the older compatibility shape.
+This includes identification of newly joined lights. No Zigbee network keys are
+requested. Qualification uses the pinned HA 2026.11.2 storage serializers and ZHA
+read handler, as well as a real read-only coordinator comparison; no live pairing
+window is part of that readback.

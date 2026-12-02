@@ -41,7 +41,63 @@ def ieee(device: dict) -> str | None:
     return next(iter(ids)) if len(ids) == 1 else None
 
 
-def target(cfg: Path, entries: list, state: dict, require_anchor: bool = True) -> tuple[dict | None, str]:
+
+def belongs_to_entry(device: dict, entry_id: str) -> bool:
+    """Normalize native HA 2026.11 storage and the older compatibility shape."""
+    if "config_entry_id" in device:
+        owner = device["config_entry_id"]
+        legacy = device.get("config_entries", [owner])
+        return isinstance(owner, str) and owner == entry_id and legacy == [owner]
+    legacy = device.get("config_entries")
+    return isinstance(legacy, list) and all(isinstance(x, str) for x in legacy) and entry_id in legacy
+
+
+def coordinator_from_native_devices(rows) -> dict | None:
+    """The active flag is produced by ZHA's live gateway, never inferred from names or roots."""
+    if not isinstance(rows, list) or len(rows) > 5000 or any(not isinstance(x, dict) for x in rows):
+        return None
+    active = [x for x in rows if x.get("active_coordinator") is True]
+    if len(active) != 1:
+        return None
+    row = active[0]
+    ident, device_id = row.get("ieee"), row.get("device_reg_id")
+    if (not isinstance(ident, str) or not IEEE.fullmatch(ident.lower())
+            or not isinstance(device_id, str) or not 1 <= len(device_id) <= 128
+            or type(row.get("nwk")) is not int or row["nwk"] != 0):
+        return None
+    return {"ieee": ident.lower(), "device_reg_id": device_id, "active_coordinator": True, "nwk": 0}
+
+
+async def read_coordinator(token: str, session=None) -> dict | None:
+    """One fixed, read-only native WS command. No network settings, keys or radio commands."""
+    async def read(client):
+        try:
+            async with asyncio.timeout(5):
+                async with client.ws_connect("ws://supervisor/core/websocket",
+                        headers={"Authorization": "Bearer " + token}, max_msg_size=1024 * 1024) as ws:
+                    hello = await ws.receive_json()
+                    if not isinstance(hello, dict) or hello.get("type") != "auth_required":return None
+                    await ws.send_json({"type": "auth", "access_token": token})
+                    auth = await ws.receive_json()
+                    if not isinstance(auth, dict) or auth.get("type") != "auth_ok":return None
+                    await ws.send_json({"id": 1, "type": "zha/devices"})
+                    reply = await ws.receive_json()
+                    if (not isinstance(reply, dict) or reply.get("type") != "result"
+                            or reply.get("id") != 1 or reply.get("success") is not True):return None
+                    return coordinator_from_native_devices(reply.get("result"))
+        except Exception:
+            return None  # Redacted unsupported read; never log auth or device response data.
+    if not isinstance(token, str) or not token:return None
+    if session is not None:return await read(session)
+    try:
+        import aiohttp
+    except ImportError:
+        return None
+    async with aiohttp.ClientSession() as client:
+        return await read(client)
+
+
+def target(cfg: Path, entries: list, state: dict, require_anchor: bool = True, coordinator=None) -> tuple[dict | None, str]:
     if not isinstance(entries, list):
         return None, "coordinator_unavailable"
     loaded = [x for x in entries if isinstance(x, dict) and x.get("domain") == "zha"
@@ -54,10 +110,13 @@ def target(cfg: Path, entries: list, state: dict, require_anchor: bool = True) -
         entities = registry(cfg, "core.entity_registry", "entities")
     except (OSError, ValueError, KeyError, TypeError):
         return None, "coordinator_identity_unavailable"
-    roots = [x for x in devices if entry_id in x.get("config_entries", [])
-             and not x.get("via_device_id") and ieee(x) is not None]
-    if len(roots) != 1 or not isinstance(roots[0].get("id"), str):
-        return None, "coordinator_identity_ambiguous"
+    live = coordinator_from_native_devices([coordinator])
+    if live is None:
+        return None, "coordinator_identity_unavailable"
+    roots = [x for x in devices if belongs_to_entry(x, entry_id) and not x.get("disabled_by")
+             and x.get("id") == live["device_reg_id"] and ieee(x) == live["ieee"]]
+    if len(roots) != 1:
+        return None, "coordinator_identity_unavailable"
     root = roots[0]
     selected = {x.get("entity_id") for x in state.get("selection", []) if isinstance(x, dict)}
     linked = {x.get("id") for x in devices if x.get("via_device_id") == root["id"]}
@@ -103,7 +162,7 @@ def new_lights(cfg: Path, session: dict) -> list:
     for device in devices:
         ident = ieee(device)
         if (device.get("disabled_by") or device.get("id") in old or device.get("via_device_id") != t["device_id"]
-                or t["entry_id"] not in device.get("config_entries", []) or ident is None):
+                or not belongs_to_entry(device, t["entry_id"]) or ident is None):
             continue
         lights = []
         for entity in by_device.get(device.get("id"), []):
@@ -135,7 +194,8 @@ async def open_window(directive, policy, state, cfg, token, api, journal, curren
     if not policy_matches(directive, policy):
         return refused("targeted_pairing_required")
     code, entries = await asyncio.to_thread(api, token, "GET", "config/config_entries/entry")
-    observed, reason = target(cfg, entries, state) if code == 200 else (None, "coordinator_unavailable")
+    native = await read_coordinator(token) if code == 200 else None
+    observed, reason = target(cfg, entries, state, coordinator=native) if code == 200 else (None, "coordinator_unavailable")
     if observed != directive["permit_join_target"]:
         return refused(reason if observed is None else "coordinator_changed")
     if not current() or int(time.time()) >= policy["expires_at"]:
@@ -206,7 +266,8 @@ async def close_windows(journal, token, api, cfg, current=None):
         if now < session["active_until"] and not revoked:
             continue
         code, entries = await asyncio.to_thread(api, token, "GET", "config/config_entries/entry")
-        observed, _ = target(cfg, entries, {}, require_anchor=False) if code == 200 else (None, None)
+        native = await read_coordinator(token) if code == 200 else None
+        observed, _ = target(cfg, entries, {}, require_anchor=False, coordinator=native) if code == 200 else (None, None)
         if observed != session["target"]:
             session["phase"] = "closure_unconfirmed";journal.save();continue
         # Closing only narrows access. Never renew a request after restart or timeout.
@@ -220,8 +281,8 @@ async def close_windows(journal, token, api, cfg, current=None):
         journal.save()
 
 
-def edge(cfg, entries, state, journal):
-    chosen, reason = target(cfg, entries, state)
+def edge(cfg, entries, state, journal, coordinator=None):
+    chosen, reason = target(cfg, entries, state, coordinator=coordinator)
     row = journal.data["pairing"].get(state["installation_id"])
     session = None
     if isinstance(row, dict) and valid_target(row.get("target")) and row.get("generation") == state.get("generation"):
