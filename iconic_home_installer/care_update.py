@@ -13,6 +13,10 @@ from typing import Callable
 from care_runtime import atomic, canonical, decode
 
 
+class DispatchUnknown(Exception):
+    """A physical dispatch may have occurred. Reconcile readback without another restart."""
+
+
 def version(value: str) -> tuple[int, int, int]:
     if not isinstance(value, str) or re.fullmatch(r"\d+\.\d+\.\d+", value) is None:
         raise ValueError("invalid_version")
@@ -181,6 +185,10 @@ def install(stage: Path, destination: Path, target: str, manifest: dict, public_
     atomic(receipt, {"state": "checking", "from": current, "to": target, "started_at": int(time.time())})
     try:
         healthy = maintenance_allowed(current, maintenance_window) and restart() and health()
+    except DispatchUnknown:
+        atomic(receipt, {"state": "checking_unknown", "from": current, "to": target,
+                         "at": int(time.time()), "rollback_retained": backup.exists()})
+        return "unknown"
     except Exception:
         healthy = False
     if healthy:
@@ -222,8 +230,8 @@ def main() -> int:
         if previous.get("to") == args.target and previous.get("state") in {"failed", "rolled_back", "rollback_unconfirmed"}:
             return 3
         requested = should_install(current, args.target, options.get("auto_update") is True)
-        # This release has no native owner-approved maintenance-window publisher.
-        # A local update toggle is not a signed, current window and cannot restart an occupied home.
+        # Startup alone has no authority to restart an occupied home. The signed Care
+        # worker supplies the current native interlock adapter for an approved window.
         if requested and not maintenance_allowed(current, None):
             print("[Iconic Home] Update deferred: an approved maintenance window is required.", flush=True)
             return 3

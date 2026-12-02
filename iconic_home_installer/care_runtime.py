@@ -14,8 +14,8 @@ from urllib.parse import urlsplit
 import delegation_policy
 
 SCHEMA = "ha-care/2"
-CAPABILITIES = [SCHEMA, "scan_lan", "reload_integrations", "permit_join"]
-TERMINAL = {"verified", "partial", "failed", "unsupported", "unknown"}
+CAPABILITIES = [SCHEMA, "scan_lan", "reload_integrations", "permit_join", "registry_curation"]
+TERMINAL = {"verified", "partial", "failed", "unsupported", "unknown", "conflict"}
 SAFE_RELOAD = {"cast", "sonos", "shelly", "hue", "dlna_dmr", "yeelight", "broadlink", "wiz", "tplink", "wled"}
 JOURNAL = Path("/data/care_execution.json")
 
@@ -91,13 +91,41 @@ class Journal:
 
     @staticmethod
     def receipt(record: dict) -> dict:
-        return {key: record[key] for key in ("id", "delivery_id", "state", "results") if key in record}
+        return {key: record[key] for key in ("id", "delivery_id", "state", "results", "registry_result") if key in record}
+
+    @staticmethod
+    def binding_of(directive: dict) -> dict | None:
+        envelope = directive.get("registry_command", directive.get("policy"))
+        payload = envelope.get("payload") if isinstance(envelope, dict) else None
+        keys = ("installation_id", "generation", "selection_revision", "selection_hash")
+        return {key: payload[key] for key in keys} if isinstance(payload, dict) and all(key in payload for key in keys) else None
+
+    def pending_for(self, state: dict) -> dict | None:
+        # A previous consent generation cannot publish a result under the new key.
+        # Keep its evidence locally; it must not block or leak into the new queue.
+        for key, receipt in self.data["outbox"].items():
+            record = self.data["operations"].get(key, {})
+            binding = record.get("binding")
+            if binding is None and isinstance(record.get("registry_command"), dict):
+                binding = {name: record["registry_command"].get(name) for name in
+                           ("installation_id", "generation", "selection_revision", "selection_hash")}
+            if isinstance(binding, dict) and all(binding.get(name) == state.get(name) for name in
+                    ("installation_id", "generation", "selection_revision", "selection_hash")):
+                return receipt
+        return None
 
     def accept(self, directive: dict, installation: str) -> dict:
         key = installation + "|" + directive["id"]
         prior = self.data["operations"].get(key)
-        fingerprint = hashlib.sha256(canonical({k: directive[k] for k in ("id", "actions", "permit_join_seconds")})).hexdigest()
+        binding = self.binding_of(directive)
+        core = {k: directive[k] for k in ("id", "actions", "permit_join_seconds")}
+        if "registry_command" in directive:
+            import registry_policy
+            core["registry_command"] = registry_policy.immutable(directive["registry_command"]["payload"])
+        fingerprint = hashlib.sha256(canonical(core)).hexdigest()
         if prior:
+            if prior.get("binding") != binding:
+                raise ValueError("directive_scope_changed")
             if prior["fingerprint"] != fingerprint:
                 raise ValueError("directive_changed")
             # Lease redelivery has the same operation, never a new write. Update only delivery receipt binding.
@@ -114,8 +142,10 @@ class Journal:
         if len(records) >= 500:
             raise ValueError("care_journal_full")
         record = {"id": directive["id"], "delivery_id": directive["delivery_id"], "installation_id": installation,
-                  "fingerprint": fingerprint, "actions": directive["actions"], "state": "received", "created_at": now,
+                  "fingerprint": fingerprint, "actions": directive["actions"], "state": "received", "created_at": now, "binding": binding,
                   "results": []}
+        if "registry_command" in directive:
+            record["registry_command"] = directive["registry_command"]["payload"]
         records[key] = record
         self.data["outbox"][self.outbox_key(record)] = self.receipt(record)
         self.save()
@@ -403,14 +433,19 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
                 continue
             pinned = pinned_policy_key(options, state)
             local_writes = (entry.get("options") or {}).get("writes_enabled") is True
-            pending = next((r for k, r in journal.data["outbox"].items()
-                            if k.startswith(state["installation_id"] + "|")), None)
-            envelope = {"protocol": SCHEMA, "addon_version": "1.7.0", "supports_commands": CAPABILITIES,
+            import care_registry
+            await asyncio.to_thread(care_registry.reconcile, agent.api_call, token, state, journal)
+            pending = journal.pending_for(state)
+            import care_maintenance
+            maintenance_journal = care_maintenance.Journal()
+            maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
+            envelope = {"protocol": SCHEMA, "addon_version": "1.8.0", "supports_commands": [*CAPABILITIES, "maintenance.window.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
                         "generation": state["generation"], "selection_revision": state["selection_revision"],
                         "selection_hash": state["selection_hash"],
                         "care_state": {"local_writes_enabled": bool(local_writes and pinned
-                                                               and options.get("auto_heal_bridges") is True)}}
+                                                               and options.get("auto_heal_bridges") is True)},
+                        "maintenance": maintenance_edge}
             applied = journal.applied_policy(state)
             application_ack = delegation_policy.ack(applied, state, "device_care")
             if application_ack is not None:
@@ -431,6 +466,14 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
                 applied = delegation_policy.verify(reply["delegation_policy"], state,
                     decode(pinned) if pinned else None, "device_care", time.time(), applied)
                 journal.apply_policy(state, applied)
+            if reply.get("maintenance_window") is not None:
+                await asyncio.to_thread(care_maintenance.apply_window, agent, token, state, options,
+                                        maintenance_journal, reply["maintenance_window"])
+            if reply.get("maintenance_permit") is not None:
+                await asyncio.to_thread(care_maintenance.run_update, agent, token, cfg, entry, state, options,
+                                        maintenance_journal, reply["maintenance_permit"])
+                # Restart outcomes are reconciled on the same operation before another kind of care.
+                continue
             directive = reply.get("directive")
             if not isinstance(directive, dict):
                 continue
@@ -443,6 +486,9 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             try:
                 policy = verify_policy(directive.get("policy"), pinned, state, directive, local_writes, int(time.time()), applied)
             except Exception:
+                if "registry_command" in record:
+                    care_registry.complete(journal, record, care_registry.fallback(record, "registry_policy_refused", "failed"))
+                    continue
                 journal.phase(record, "failed", [{"action": a, "state": "failed", "code": "policy_not_current"}
                                                 for a in directive.get("actions", [])])
                 continue
@@ -461,12 +507,19 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
                                 "installation_id", "generation", "selection_revision", "selection_hash"))
                     except (OSError, ValueError, KeyError):
                         return False
+                if directive.get("actions") == ["registry_curation"]:
+                    await asyncio.to_thread(care_registry.execute, directive, state, pinned, local_writes,
+                                            current, agent.api_call, token, journal, record)
+                    continue
                 results = await execute_actions(directive, policy, state, cfg, token, agent.api_call, journal, record, options, current)
                 states = {r["state"] for r in results}
                 result = "verified" if states == {"verified"} else "partial" if "verified" in states or "partial" in states \
                          else "unknown" if "unknown" in states else "unsupported" if states == {"unsupported"} else "failed"
                 journal.phase(record, result, results)
             except Exception:
+                if "registry_command" in record:
+                    care_registry.complete(journal, record, care_registry.fallback(record, "registry_execution_unknown"))
+                    continue
                 journal.phase(record, "unknown", [{"action": a, "state": "unknown", "code": "execution_interrupted"}
                                                  for a in directive["actions"]])
         except Exception:

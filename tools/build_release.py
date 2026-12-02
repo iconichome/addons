@@ -19,7 +19,7 @@ def canonical(value):
 def b64(value):
     return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
-def build(component: Path, output: Path, key_file: Path, policy_pin: Path | None = None):
+def build(component: Path, output: Path, key_file: Path, policy_pin: Path | None = None, catalog_output: Path | None = None):
     source = component.resolve(strict=True)
     files = {}
     for path in sorted(source.rglob("*")):
@@ -68,10 +68,17 @@ def build(component: Path, output: Path, key_file: Path, policy_pin: Path | None
                 item.uname = item.gname = ""
                 tar.addfile(item, io.BytesIO(data))
     output.mkdir(parents=True, exist_ok=True)
-    (output / "delegation_policy.py").write_bytes(files["delegation_policy.py"])
+    for shared in ("delegation_policy.py", "software_maintenance.py", "registry_policy.py"):
+        (output / shared).write_bytes(files[shared])
     (output / "integration.tar.gz").write_bytes(archive.getvalue())
     (output / "release-manifest.json").write_bytes(canonical(envelope) + b"\n")
     (output / "release-public-key.txt").write_text(b64(public) + "\n")
+    if catalog_output is not None:
+        if policy_pin is not None:
+            raise ValueError("dev_policy_pin_is_not_a_release_catalog")
+        catalog_output.mkdir(parents=True, exist_ok=True)
+        (catalog_output / "care-release-manifest.json").write_bytes(canonical(envelope) + b"\n")
+        (catalog_output / "care-release-public-key.txt").write_text(b64(public) + "\n")
     print(json.dumps({"version": version, "files": len(files), "key_id": envelope["key_id"],
                       "archive_sha256": hashlib.sha256(archive.getvalue()).hexdigest()}))
 
@@ -81,5 +88,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--key-file", type=Path, required=True)
     parser.add_argument("--policy-pin", type=Path)
+    parser.add_argument("--catalog-output", type=Path)
     args = parser.parse_args()
-    build(args.component, args.output, args.key_file, args.policy_pin)
+    build(args.component, args.output, args.key_file, args.policy_pin, args.catalog_output)

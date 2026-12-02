@@ -7,6 +7,10 @@ COPY care_agent.py /care_agent.py
 COPY care_runtime.py /care_runtime.py
 COPY delegation_policy.py /delegation_policy.py
 COPY care_update.py /care_update.py
+COPY care_maintenance.py /care_maintenance.py
+COPY care_registry.py /care_registry.py
+COPY registry_policy.py /registry_policy.py
+COPY software_maintenance.py /software_maintenance.py
 COPY integration.tar.gz /integration.tar.gz
 COPY release-manifest.json /release-manifest.json
 COPY release-public-key.txt /release-public-key.txt
