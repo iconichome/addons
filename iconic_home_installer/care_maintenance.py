@@ -15,6 +15,7 @@ import software_maintenance as policy
 from care_runtime import atomic, canonical, decode, pinned_policy_key
 from care_update import UPDATE_LOCK
 import care_bootstrap
+from care_version import ADDON_VERSION
 
 JOURNAL = Path("/data/software_maintenance.json")
 MANIFEST = Path("/release-manifest.json")
@@ -272,7 +273,7 @@ class Adapter:
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
             raise ValueError("maintenance_origin")
         edge = native(self.agent, self.token, self.state, "status")
-        body = {"protocol": "ha-care/2", "addon_version": "1.10.4", "supports_commands": ["ha-care/2", "maintenance.window.v1"],
+        body = {"protocol": "ha-care/2", "addon_version": ADDON_VERSION, "supports_commands": ["ha-care/2", "maintenance.window.v1"],
                 "request_id": str(uuid.uuid4()), **{k: self.state[k] for k in policy.BINDING},
                 "maintenance": {"schema": "home-software-maintenance-edge/1", "auto_update": self.current(),
                                 "release_id": self.record["release_id"],

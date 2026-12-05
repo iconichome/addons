@@ -20,8 +20,9 @@ from typing import Callable
 
 from care_runtime import atomic, canonical
 from care_update import UPDATE_LOCK, extract_bundle, verify_release, version
+from care_version import COMPONENT_VERSION
 
-TARGET = "1.5.3"
+TARGET = COMPONENT_VERSION
 READABLE_TARGETS = frozenset({"1.4.0", "1.5.0", "1.5.1", "1.5.2", TARGET})  # Historical receipt is read-only, never new staging authority.
 LEGACY_BEFORE = (1, 3, 0)
 SCHEMA = "iconic-home-file-bootstrap/1"

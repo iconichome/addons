@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.10.7
+
+- Reports one packaged Care version consistently in startup logs, heartbeats, equipment telemetry and maintenance permit refreshes.
+- Reads the bundled component target from its signed release manifest. Missing or invalid local metadata reports **unknown** without querying Home Assistant or Supervisor.
+- Keeps the signed Iconic Home **1.5.3** bundle unchanged. Existing approvals, manual first activation and guarded recovery retain their current behavior.
+
 ## 1.10.6
 
 - Bundles the signed Iconic Home **1.5.3** component.

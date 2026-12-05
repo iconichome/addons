@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "iconic_home_installer"))
 import care_runtime as care
+import care_version
 import delegation_policy
 
 
@@ -125,6 +126,7 @@ def test_care_poll_signs_application_ack_only_after_durable_apply_and_no_directi
     class Session:
         def post(self, url, *, data, headers, **kwargs):
             packet = json.loads(data)
+            assert packet["addon_version"] == care_version.ADDON_VERSION
             signature_input = (f"POST\n{agent.CONNECTOR_STATUS_PATH}\n{headers['X-HA-Timestamp']}\n"
                                f"{headers['X-HA-Nonce']}\n{hashlib.sha256(data).hexdigest()}").encode()
             connector_public.verify(care.decode(headers["X-HA-Signature"]), signature_input)
