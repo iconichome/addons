@@ -13,10 +13,11 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 import delegation_policy
 import care_commissioning
+import care_mesh
 from care_version import ADDON_VERSION
 
 SCHEMA = "ha-care/2"
-CAPABILITIES = [SCHEMA, "scan_lan", "reload_integrations", "permit_join", "registry_curation", care_commissioning.CAPABILITY]
+CAPABILITIES = [SCHEMA, "scan_lan", "reload_integrations", "permit_join", "registry_curation", care_commissioning.CAPABILITY, "optimize_zigbee_mesh", "prune_dead_zigbee_routers"]
 TERMINAL = {"verified", "partial", "failed", "unsupported", "unknown", "conflict"}
 SAFE_RELOAD = {"cast", "sonos", "shelly", "hue", "dlna_dmr", "yeelight", "broadlink", "wiz", "tplink", "wled"}
 JOURNAL = Path("/data/care_execution.json")
@@ -212,6 +213,11 @@ def verify_policy(envelope: dict, pinned_key: str, state: dict, directive: dict,
         raise ValueError("care_action_out_of_scope")
     if "permit_join" in directive.get("actions", []) and not care_commissioning.policy_matches(directive, policy):
         raise ValueError("care_pairing_target_mismatch")
+    if "prune_dead_zigbee_routers" in directive.get("actions", []):
+        p_refs = policy.get("prune_refs")
+        d_refs = directive.get("prune_refs")
+        if not isinstance(p_refs, list) or not isinstance(d_refs, list) or not d_refs or not set(d_refs).issubset(set(p_refs)):
+            raise ValueError("care_prune_target_mismatch")
     if type(policy.get("delegation_version")) is int:
         delegation_policy.assert_not_revoked(applied, state, "device_care", policy["delegation_version"],
             policy["entity_ids"], [action for action in policy["actions"] if action == "reload_integrations"])
@@ -291,7 +297,7 @@ def bridge_identity_matches(expected: dict, observed: dict) -> bool:
 
 async def execute_actions(directive: dict, policy: dict, state: dict, cfg: Path, token: str,
                           api: Callable, journal: Journal, record: dict, opts: dict,
-                          current: Callable[[], bool] | None = None) -> list:
+                          current: Callable[[], bool] | None = None, session: Any = None) -> list:
     results = []
     for action in directive["actions"]:
         # Bound policy freshness at EACH effect, not only at poll admission.
@@ -350,6 +356,16 @@ async def execute_actions(directive: dict, policy: dict, state: dict, cfg: Path,
                 results.append({"action": action, "state": "failed", "code": "local_policy_denied"})
                 continue
             results.append(await care_commissioning.open_window(directive, policy, state, cfg, token, api, journal, current))
+        elif action == "optimize_zigbee_mesh":
+            if opts.get("auto_heal_bridges") is not True:
+                results.append({"action": action, "state": "failed", "code": "local_policy_denied"})
+                continue
+            results.append(await care_mesh.optimize_mesh(token, cfg, api, session, current, policy, prune_refs=None))
+        elif action == "prune_dead_zigbee_routers":
+            if opts.get("auto_heal_bridges") is not True:
+                results.append({"action": action, "state": "failed", "code": "local_policy_denied"})
+                continue
+            results.append(await care_mesh.optimize_mesh(token, cfg, api, session, current, policy, prune_refs=list(directive.get("prune_refs", []))))
         else:
             results.append({"action": action, "state": "unsupported", "code": "unsupported_action"})
     return results
@@ -507,11 +523,15 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
             ):
                 maintenance_edge = cached["maintenance_edge"]
                 commissioning = cached["commissioning"]
+                mesh_health = cached.get("mesh_health")
             else:
                 maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
                 entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
-                native_coordinator = await care_commissioning.read_coordinator(token, session) if entries_code == 200 and isinstance(live_entries, list) and any(
-                    isinstance(x, dict) and x.get("domain") == "zha" and x.get("state") == "loaded" for x in live_entries) else None
+                has_loaded_zha = entries_code == 200 and isinstance(live_entries, list) and any(
+                    isinstance(x, dict) and x.get("domain") == "zha" and x.get("state") == "loaded" for x in live_entries)
+                zha_rows = await care_commissioning.read_zha_devices(token, session) if has_loaded_zha else None
+                native_coordinator = care_commissioning.coordinator_from_native_devices(zha_rows) if zha_rows is not None else None
+                mesh_health = care_mesh.summarize_zha_devices(zha_rows, cfg) if zha_rows is not None else None
                 commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal, native_coordinator)
                 if poll_cache is not None:
                     poll_cache.setdefault("entries", {})[cache_key] = {
@@ -519,6 +539,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                         "stamp": stamp,
                         "maintenance_edge": maintenance_edge,
                         "commissioning": commissioning,
+                        "mesh_health": mesh_health,
                     }
             envelope = {"protocol": SCHEMA, "addon_version": ADDON_VERSION, "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
@@ -527,6 +548,8 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                         "care_state": {"local_writes_enabled": bool(local_writes and pinned
                                                                and options.get("auto_heal_bridges") is True)},
                         "maintenance": maintenance_edge, "commissioning": commissioning}
+            if mesh_health is not None:
+                envelope["mesh_health"] = mesh_health
             applied = journal.applied_policy(state)
             application_ack = delegation_policy.ack(applied, state, "device_care")
             if application_ack is not None:
@@ -606,7 +629,9 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                     await asyncio.to_thread(care_registry.execute, directive, state, pinned, local_writes,
                                             current, agent.api_call, token, journal, record)
                     continue
-                results = await execute_actions(directive, policy, state, cfg, token, agent.api_call, journal, record, options, current)
+                results = await execute_actions(directive, policy, state, cfg, token, agent.api_call, journal, record, options, current, session=session)
+                if poll_cache is not None:
+                    poll_cache.get("entries", {}).pop(cache_key, None)
                 states = {r["state"] for r in results}
                 result = "verified" if states == {"verified"} else "partial" if "verified" in states or "partial" in states \
                          else "unknown" if "unknown" in states else "unsupported" if states == {"unsupported"} else "failed"

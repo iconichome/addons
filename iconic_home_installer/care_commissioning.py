@@ -68,13 +68,13 @@ def coordinator_from_native_devices(rows) -> dict | None:
     return {"ieee": ident.lower(), "device_reg_id": device_id, "active_coordinator": True, "nwk": 0}
 
 
-async def read_coordinator(token: str, session=None) -> dict | None:
+async def read_zha_devices(token: str, session=None) -> list | None:
     """One fixed, read-only native WS command. No network settings, keys or radio commands."""
     async def read(client):
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(6):
                 async with client.ws_connect("ws://supervisor/core/websocket",
-                        headers={"Authorization": "Bearer " + token}, max_msg_size=1024 * 1024) as ws:
+                        headers={"Authorization": "Bearer " + token}, max_msg_size=4 * 1024 * 1024) as ws:
                     hello = await ws.receive_json()
                     if not isinstance(hello, dict) or hello.get("type") != "auth_required":return None
                     await ws.send_json({"type": "auth", "access_token": token})
@@ -84,7 +84,8 @@ async def read_coordinator(token: str, session=None) -> dict | None:
                     reply = await ws.receive_json()
                     if (not isinstance(reply, dict) or reply.get("type") != "result"
                             or reply.get("id") != 1 or reply.get("success") is not True):return None
-                    return coordinator_from_native_devices(reply.get("result"))
+                    result = reply.get("result")
+                    return result if isinstance(result, list) else None
         except Exception:
             return None  # Redacted unsupported read; never log auth or device response data.
     if not isinstance(token, str) or not token:return None
@@ -95,6 +96,10 @@ async def read_coordinator(token: str, session=None) -> dict | None:
         return None
     async with aiohttp.ClientSession() as client:
         return await read(client)
+
+
+async def read_coordinator(token: str, session=None) -> dict | None:
+    return coordinator_from_native_devices(await read_zha_devices(token, session=session))
 
 
 def target(cfg: Path, entries: list, state: dict, require_anchor: bool = True, coordinator=None) -> tuple[dict | None, str]:

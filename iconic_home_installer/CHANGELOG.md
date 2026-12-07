@@ -1,3 +1,7 @@
+## 1.11.0
+
+- Add Zigbee Mesh Guardian (`ha-mesh-health/1` privacy-safe LQI & offline router telemetry piggybacking on the 10-minute cached `zha/devices` read), non-intrusive radio latency self-test (`optimize_zigbee_mesh`), and owner-confirmed dead factory router cleanup (`prune_dead_zigbee_routers`).
+
 ## 1.10.9
 
 - Keep HA registry/ZHA coordinator cache warm for 10 minutes during idle by ignoring `iconic_home` sequence file mtime churn, eliminating remaining 16-second WebSocket `zha/devices` queries.
