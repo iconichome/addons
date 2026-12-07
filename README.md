@@ -2,7 +2,7 @@
 
 Official Home Assistant OS companion for **[Iconic Home](https://iconichome.io)**.
 
-The **Iconic Home Care 1.10.7** add-on prepares the signed **Iconic Home 1.5.3** integration. On first installation, restart Home Assistant manually after the files are ready, then pair your home through the normal Iconic Home sign-in and approval flow. The integration establishes its policy trust during that pairing automatically.
+The **Iconic Home Care 1.10.8** add-on prepares the signed **Iconic Home 1.5.3** integration. On first installation, restart Home Assistant manually after the files are ready, then pair your home through the normal Iconic Home sign-in and approval flow. The integration establishes its policy trust during that pairing automatically.
 
 Device care follows the owner's selected devices and separate care permission. Supported local integrations can be recovered from temporary connection failures, with a durable operation history and a check of the resulting Home Assistant state.
 

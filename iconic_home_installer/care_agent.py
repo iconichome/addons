@@ -513,9 +513,9 @@ async def push_signed_addon_telemetry(token: str, cfg_dir: Path, telemetry: dict
     return pushed
 
 
-async def poll_fast_directives_once(token: str, cfg_dir: Path, session: Any, watch: dict[str, Any]) -> bool:
+async def poll_fast_directives_once(token: str, cfg_dir: Path, session: Any, watch: dict[str, Any], poll_cache: dict[str, Any] | None = None) -> bool:
     from care_runtime import poll_entries
-    return await poll_entries(sys.modules[__name__], token, cfg_dir, session)
+    return await poll_entries(sys.modules[__name__], token, cfg_dir, session, poll_cache=poll_cache)
 
 
 async def run_cycle() -> int:
@@ -551,6 +551,8 @@ async def run_daemon() -> None:
     }
     last_full_cycle = 0.0
     daemon_started = time.time()
+    poll_cache: dict[str, Any] = {}
+    consecutive_errors = 0
 
     async with aiohttp.ClientSession() as session:
         while True:
@@ -559,17 +561,29 @@ async def run_daemon() -> None:
             if now - daemon_started >= 3600.0 and float(watch.get("active_until") or 0.0) <= now:
                 return
 
-            if now - last_full_cycle >= 60.0:
+            if consecutive_errors == 0 and now - last_full_cycle >= 300.0:
                 last_full_cycle = now
                 try:
                     await run_cycle()
-                except Exception as exc:
-                    print(f"[Iconic Home Care] Cycle unavailable", flush=True)
+                except Exception:
+                    print("[Iconic Home Care] Cycle unavailable", flush=True)
 
             token = get_supervisor_token()
             cfg_dir = find_config_dir()
+            sleep_for = 15.0
             if token and cfg_dir is not None:
-                force_tel = await poll_fast_directives_once(token, cfg_dir, session, watch)
+                force_tel = await poll_fast_directives_once(token, cfg_dir, session, watch, poll_cache=poll_cache)
+                status = poll_cache.get("last_status")
+                if status == 200:
+                    consecutive_errors = 0
+                    is_busy = bool(poll_cache.get("busy")) or float(watch.get("active_until") or 0.0) > time.time()
+                    sleep_for = 2.5 if is_busy else 15.0
+                elif status is None:
+                    consecutive_errors = 0
+                    sleep_for = 30.0
+                else:
+                    consecutive_errors = min(consecutive_errors + 1, 6)
+                    sleep_for = min(300.0, 15.0 * (2 ** (consecutive_errors - 1)))
                 if force_tel:
                     try:
                         # Force immediate HA entity refresh & telemetry push when a Zigbee bulb joins!
@@ -580,7 +594,7 @@ async def run_daemon() -> None:
                     except Exception:
                         pass
 
-            await asyncio.sleep(2.5)
+            await asyncio.sleep(sleep_for)
 
 
 if __name__ == "__main__":

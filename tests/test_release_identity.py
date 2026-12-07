@@ -44,7 +44,7 @@ def test_metadata_is_local_and_unknown_is_not_a_guessed_release(tmp_path, config
 
 def test_packaged_target_matches_bootstrap_and_current_addon_metadata():
     addon, component = versions.read_versions()
-    assert addon == "1.10.7" and component == "1.5.3"
+    assert addon == "1.10.8" and component == "1.5.3"
     assert bootstrap.TARGET == component
     assert bootstrap.STAGE_ACTION == "stage-" + component
     assert bootstrap.RESTORE_ACTION == "restore-before-" + component

@@ -49,20 +49,26 @@ def atomic(path: Path, value: Any) -> None:
 class Journal:
     def __init__(self, path: Path = JOURNAL):
         self.path = path
+        dirty = False
         if path.exists():
             self.data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(self.data, dict) or self.data.get("schema") != SCHEMA:
                 raise ValueError("care_journal_invalid")
         else:
             self.data = {"schema": SCHEMA, "operations": {}, "outbox": {}, "pairing": {}}
-        self.data.setdefault("policies", {})
+            dirty = True
+        if "policies" not in self.data:
+            self.data["policies"] = {}
+            dirty = True
         # A crash after started can follow an effect. Keep the same ID and report uncertainty.
         for record in self.data["operations"].values():
             if record["state"] == "started":
                 record.update(state="unknown", results=[{"action": a, "state": "unknown", "code": "interrupted_after_start"}
                                                        for a in record["actions"]])
                 self.data["outbox"][self.outbox_key(record)] = self.receipt(record)
-        self.save()
+                dirty = True
+        if dirty:
+            self.save()
 
     def save(self) -> None:
         atomic(self.path, self.data)
@@ -422,8 +428,33 @@ def commissioning_current(agent, cfg, expected) -> bool:
     return False
 
 
-async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
+def _storage_stamp(cfg: Path, store_key: str) -> tuple[int, int, int, int]:
+    stamps = []
+    for name in ("core.config_entries", "core.device_registry", "core.entity_registry", store_key):
+        try:
+            st = (cfg / ".storage" / name).stat()
+            stamps.append(st.st_mtime_ns)
+        except OSError:
+            stamps.append(0)
+    return (stamps[0], stamps[1], stamps[2], stamps[3])
+
+
+def _has_active_pairing(journal: Journal) -> bool:
+    for row in journal.data.get("pairing", {}).values():
+        if not isinstance(row, dict):
+            continue
+        phase = row.get("phase")
+        state = row.get("state")
+        if phase in {"opening", "open", "closing"} or state in {"open", "opening"}:
+            return True
+    return False
+
+
+async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cache: dict[str, Any] | None = None) -> bool:
     journal = Journal()
+    if poll_cache is not None:
+        poll_cache["last_status"] = None
+        poll_cache["busy"] = _has_active_pairing(journal)
     for observed in list(journal.data["pairing"].values()):
         care_commissioning.observe_session(journal, cfg, observed, lambda row=observed: commissioning_current(agent, cfg, row))
     await care_commissioning.close_windows(journal, token, agent.api_call, cfg, lambda row: commissioning_current(agent, cfg, row))
@@ -450,11 +481,45 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             pending = journal.pending_for(state)
             import care_maintenance
             maintenance_journal = care_maintenance.Journal()
-            maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
-            entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
-            native_coordinator = await care_commissioning.read_coordinator(token, session) if entries_code == 200 and isinstance(live_entries, list) and any(
-                isinstance(x, dict) and x.get("domain") == "zha" and x.get("state") == "loaded" for x in live_entries) else None
-            commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal, native_coordinator)
+            active_maint = any(
+                isinstance(op, dict) and op.get("status") in {"running", "unknown"}
+                for op in maintenance_journal.data.get("operations", {}).values()
+            )
+            active_work = bool(pending or active_maint or _has_active_pairing(journal))
+            cache_key = (
+                entry.get("entry_id"),
+                store_key,
+                state.get("installation_id"),
+                state.get("generation"),
+                state.get("selection_revision"),
+                bool(local_writes),
+                bool(options.get("auto_update")),
+                bool(options.get("auto_heal_bridges")),
+            )
+            stamp = _storage_stamp(cfg, store_key) if poll_cache is not None else None
+            cached = poll_cache.get("entries", {}).get(cache_key) if poll_cache is not None else None
+            now_mono = time.monotonic()
+            if (
+                cached is not None
+                and not active_work
+                and cached.get("stamp") == stamp
+                and now_mono - cached.get("at", 0.0) < 60.0
+            ):
+                maintenance_edge = cached["maintenance_edge"]
+                commissioning = cached["commissioning"]
+            else:
+                maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
+                entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
+                native_coordinator = await care_commissioning.read_coordinator(token, session) if entries_code == 200 and isinstance(live_entries, list) and any(
+                    isinstance(x, dict) and x.get("domain") == "zha" and x.get("state") == "loaded" for x in live_entries) else None
+                commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal, native_coordinator)
+                if poll_cache is not None:
+                    poll_cache.setdefault("entries", {})[cache_key] = {
+                        "at": now_mono,
+                        "stamp": stamp,
+                        "maintenance_edge": maintenance_edge,
+                        "commissioning": commissioning,
+                    }
             envelope = {"protocol": SCHEMA, "addon_version": ADDON_VERSION, "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
                         "generation": state["generation"], "selection_revision": state["selection_revision"],
@@ -472,6 +537,8 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
             headers = agent.build_signed_connector_headers(state["private_key"], agent.CONNECTOR_STATUS_PATH, raw)
             async with session.post(server + agent.CONNECTOR_STATUS_PATH, data=raw, headers=headers,
                                     allow_redirects=False, timeout=agent.aiohttp.ClientTimeout(total=8)) as response:
+                if poll_cache is not None:
+                    poll_cache["last_status"] = response.status
                 if response.status != 200:
                     continue  # Preserve durable ACK until explicitly accepted.
                 reply = await response.json(content_type=None)
@@ -499,6 +566,9 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
                                         maintenance_journal, reply["maintenance_permit"])
                 # Restart outcomes are reconciled on the same operation before another kind of care.
                 continue
+            if poll_cache is not None and any(reply.get(k) is not None for k in ("directive", "delegation_policy", "maintenance_window", "maintenance_permit")):
+                poll_cache["busy"] = True
+                poll_cache.get("entries", {}).pop(cache_key, None)
             directive = reply.get("directive")
             if not isinstance(directive, dict):
                 continue
@@ -550,5 +620,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any) -> bool:
         except Exception:
             # Includes transport timeout/disconnect; durable outbox remains intact.
             # Redacted log: names, credentials, addresses and full exception text stay local.
+            if poll_cache is not None and poll_cache.get("last_status") is None:
+                poll_cache["last_status"] = "error"
             print("[Iconic Home Care] Channel requires reconciliation.", flush=True)
     return False
