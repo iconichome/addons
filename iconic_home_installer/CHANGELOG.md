@@ -1,3 +1,6 @@
+## 1.12.0
+- Living Home local environment telemetry (`ha-env-context/1`): reads local `weather.*` and `sun.sun` on the existing 10-minute cached cycle (<1 KB, zero coordinates/PII, zero extra HA polling load).
+
 ## 1.11.0
 
 - Add Zigbee Mesh Guardian (`ha-mesh-health/1` privacy-safe LQI & offline router telemetry piggybacking on the 10-minute cached `zha/devices` read), non-intrusive radio latency self-test (`optimize_zigbee_mesh`), and owner-confirmed dead factory router cleanup (`prune_dead_zigbee_routers`).

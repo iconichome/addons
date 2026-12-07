@@ -406,3 +406,127 @@ async def optimize_mesh(token: str, cfg: Path, api: Callable, session: Any,
         "recovered": max(1, pruned_count),
         "code": "routers_pruned_and_optimized" if prune_refs is not None else "mesh_optimized",
     }
+
+
+ENV_SCHEMA = "ha-env-context/1"
+
+
+def _find_weather_candidates(cfg: Path) -> list[str]:
+    """Finds local weather.* entity IDs from HA entity registry without downloading all /states."""
+    candidates: list[str] = []
+    try:
+        raw = json.loads((cfg / ".storage" / "core.entity_registry").read_text(encoding="utf-8"))
+        for ent in raw.get("data", {}).get("entities", []):
+            if not isinstance(ent, dict):
+                continue
+            eid = ent.get("entity_id")
+            if not isinstance(eid, str) or not eid.startswith("weather."):
+                continue
+            if ent.get("disabled_by") is not None:
+                continue
+            if eid not in candidates:
+                candidates.append(eid)
+    except (OSError, ValueError, TypeError):
+        pass
+    for fallback in ("weather.forecast_home", "weather.home"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+    return candidates[:3]
+
+
+def _safe_float(val: Any, lo: float, hi: float) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return None
+    if not (lo <= f <= hi):
+        return None
+    return round(f, 1)
+
+
+def _safe_int(val: Any, lo: int, hi: int) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        v = int(round(float(val)))
+    except (ValueError, TypeError):
+        return None
+    return max(lo, min(hi, v))
+
+
+def read_env_context(agent_mod: Any, token: str, cfg: Path) -> dict[str, Any] | None:
+    """Reads privacy-safe local weather.* and sun.sun states via Supervisor REST (<1 KB, 10-min cached).
+
+    Strictly strips coordinates, addresses, or friendly names. Returns only meteorological
+    condition, outdoor temperature (C), humidity, cloud coverage, and solar elevation.
+    """
+    out: dict[str, Any] = {
+        "schema": ENV_SCHEMA,
+        "observed_at": int(time.time()),
+        "condition": None,
+        "temperature_c": None,
+        "humidity": None,
+        "cloud_coverage": None,
+        "sun_elevation": None,
+        "next_setting": None,
+        "next_rising": None,
+        "weather_source": None,
+    }
+    got_any = False
+
+    # 1. Read local sun.sun elevation & next sunset/sunrise (~300 bytes)
+    try:
+        code, body = agent_mod.api_call(token, "GET", "states/sun.sun")
+        if code == 200 and isinstance(body, dict):
+            attrs = body.get("attributes") if isinstance(body.get("attributes"), dict) else {}
+            elev = _safe_float(attrs.get("elevation"), -90.0, 90.0)
+            if elev is not None:
+                out["sun_elevation"] = elev
+                got_any = True
+            ns = _clean_text(attrs.get("next_setting"), 40)
+            nr = _clean_text(attrs.get("next_rising"), 40)
+            if ns:
+                out["next_setting"] = ns
+            if nr:
+                out["next_rising"] = nr
+    except Exception:
+        pass
+
+    # 2. Read first active local weather.* entity (~600 bytes)
+    for eid in _find_weather_candidates(cfg):
+        try:
+            code, body = agent_mod.api_call(token, "GET", f"states/{eid}")
+            if code != 200 or not isinstance(body, dict):
+                continue
+            st = _clean_text(body.get("state"), 40).lower()
+            if st in ("", "unavailable", "unknown"):
+                continue
+            attrs = body.get("attributes") if isinstance(body.get("attributes"), dict) else {}
+            out["condition"] = re.sub(r"[^a-z0-9_\-]", "", st) or None
+            out["weather_source"] = _clean_text(eid.split(".", 1)[1] if "." in eid else eid, 48) or None
+            raw_temp = attrs.get("temperature")
+            temp_unit = str(attrs.get("temperature_unit") or "°C").strip()
+            if not isinstance(raw_temp, bool) and raw_temp is not None:
+                try:
+                    tval = float(raw_temp)
+                    if "F" in temp_unit.upper():
+                        tval = (tval - 32.0) * 5.0 / 9.0
+                    tc = _safe_float(tval, -60.0, 65.0)
+                    if tc is not None:
+                        out["temperature_c"] = tc
+                except (ValueError, TypeError):
+                    pass
+            hum = _safe_int(attrs.get("humidity"), 0, 100)
+            if hum is not None:
+                out["humidity"] = hum
+            cloud = _safe_int(attrs.get("cloud_coverage"), 0, 100)
+            if cloud is not None:
+                out["cloud_coverage"] = cloud
+            got_any = True
+            break
+        except Exception:
+            continue
+
+    return out if got_any else None

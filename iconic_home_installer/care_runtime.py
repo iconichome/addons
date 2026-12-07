@@ -524,6 +524,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                 maintenance_edge = cached["maintenance_edge"]
                 commissioning = cached["commissioning"]
                 mesh_health = cached.get("mesh_health")
+                env_context = cached.get("env_context")
             else:
                 maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
                 entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
@@ -532,6 +533,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                 zha_rows = await care_commissioning.read_zha_devices(token, session) if has_loaded_zha else None
                 native_coordinator = care_commissioning.coordinator_from_native_devices(zha_rows) if zha_rows is not None else None
                 mesh_health = care_mesh.summarize_zha_devices(zha_rows, cfg) if zha_rows is not None else None
+                env_context = await asyncio.to_thread(care_mesh.read_env_context, agent, token, cfg)
                 commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal, native_coordinator)
                 if poll_cache is not None:
                     poll_cache.setdefault("entries", {})[cache_key] = {
@@ -540,6 +542,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                         "maintenance_edge": maintenance_edge,
                         "commissioning": commissioning,
                         "mesh_health": mesh_health,
+                        "env_context": env_context,
                     }
             envelope = {"protocol": SCHEMA, "addon_version": ADDON_VERSION, "supports_commands": [*CAPABILITIES, "maintenance.window.v1", "maintenance.recovery.v1"],
                         "request_id": str(uuid.uuid4()), "installation_id": state["installation_id"],
@@ -550,6 +553,8 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                         "maintenance": maintenance_edge, "commissioning": commissioning}
             if mesh_health is not None:
                 envelope["mesh_health"] = mesh_health
+            if env_context is not None:
+                envelope["env_context"] = env_context
             applied = journal.applied_policy(state)
             application_ack = delegation_policy.ack(applied, state, "device_care")
             if application_ack is not None:
