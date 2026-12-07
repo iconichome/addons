@@ -1,3 +1,7 @@
+## 1.10.9
+
+- Keep HA registry/ZHA coordinator cache warm for 10 minutes during idle by ignoring `iconic_home` sequence file mtime churn, eliminating remaining 16-second WebSocket `zha/devices` queries.
+
 ## 1.10.8
 
 - Eliminate idle journal fsync writes on read-only polls, cache ZHA coordinator and registry reads when `.storage` files are unchanged, and apply adaptive idle polling (15 s) plus exponential backoff on HTTP 403/429/5xx to keep Home Assistant responsive.

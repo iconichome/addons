@@ -428,15 +428,15 @@ def commissioning_current(agent, cfg, expected) -> bool:
     return False
 
 
-def _storage_stamp(cfg: Path, store_key: str) -> tuple[int, int, int, int]:
+def _storage_stamp(cfg: Path) -> tuple[int, int, int]:
     stamps = []
-    for name in ("core.config_entries", "core.device_registry", "core.entity_registry", store_key):
+    for name in ("core.config_entries", "core.device_registry", "core.entity_registry"):
         try:
             st = (cfg / ".storage" / name).stat()
             stamps.append(st.st_mtime_ns)
         except OSError:
             stamps.append(0)
-    return (stamps[0], stamps[1], stamps[2], stamps[3])
+    return (stamps[0], stamps[1], stamps[2])
 
 
 def _has_active_pairing(journal: Journal) -> bool:
@@ -496,14 +496,14 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                 bool(options.get("auto_update")),
                 bool(options.get("auto_heal_bridges")),
             )
-            stamp = _storage_stamp(cfg, store_key) if poll_cache is not None else None
+            stamp = _storage_stamp(cfg) if poll_cache is not None else None
             cached = poll_cache.get("entries", {}).get(cache_key) if poll_cache is not None else None
             now_mono = time.monotonic()
             if (
                 cached is not None
                 and not active_work
                 and cached.get("stamp") == stamp
-                and now_mono - cached.get("at", 0.0) < 60.0
+                and now_mono - cached.get("at", 0.0) < 600.0
             ):
                 maintenance_edge = cached["maintenance_edge"]
                 commissioning = cached["commissioning"]

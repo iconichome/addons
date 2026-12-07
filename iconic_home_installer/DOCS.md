@@ -1,8 +1,8 @@
-# Iconic Home Care 1.10.8
+# Iconic Home Care 1.10.9
 
 ## Release identity
 
-Care uses the version in its packaged add-on configuration for its startup log and signed availability reports. Its component target comes from the bundled signed release manifest. Reading metadata works without Home Assistant or Supervisor; missing or invalid metadata is reported as **unknown**. Installation still requires verification of the signed bundle and every component file. Care 1.10.8 carries the same signed Iconic Home 1.5.3 component as Care 1.10.6.
+Care uses the version in its packaged add-on configuration for its startup log and signed availability reports. Its component target comes from the bundled signed release manifest. Reading metadata works without Home Assistant or Supervisor; missing or invalid metadata is reported as **unknown**. Installation still requires verification of the signed bundle and every component file. Care 1.10.9 carries the same signed Iconic Home 1.5.3 component as Care 1.10.6.
 
 ## Connect your home
 
