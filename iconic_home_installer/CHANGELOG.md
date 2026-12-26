@@ -1,3 +1,9 @@
+## 1.12.1
+
+- Refresh coordinator readiness from Home Assistant once per minute while idle. This prevents old observations from interrupting Care reports. An unavailable coordinator no longer appears ready on the next check.
+- Keep routine weather, mesh and maintenance scans on their ten-minute cycle. A change to the shared device selection invalidates cached observations.
+- Includes the same signed Iconic Home 1.5.3 integration. No Home Assistant Core restart or new pairing is required for this patch on Care 1.12.0.
+
 ## 1.12.0
 - Living Home local environment telemetry (`ha-env-context/1`): reads local `weather.*` and `sun.sun` on the existing 10-minute cached cycle (<1 KB, zero coordinates/PII, zero extra HA polling load).
 

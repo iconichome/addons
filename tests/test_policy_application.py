@@ -106,6 +106,9 @@ def test_care_poll_signs_application_ack_only_after_durable_apply_and_no_directi
         if args == ("synthetic-token", "GET", "config/config_entries/entry"):
             metadata_reads.append(args)
             return 200, []  # Read-only commissioning capability inspection is not an effect.
+        if args in [("synthetic-token", "GET", path) for path in (
+                "states/sun.sun", "states/weather.forecast_home", "states/weather.home")]:
+            return 404, {}  # No local environment entities in this fixture.
         pytest.fail("policy application must not perform a home action")
     agent = SimpleNamespace(api_call=no_api, load_options=lambda: {"auto_heal_bridges": True},
         read_stored_entries=lambda _: {"entry-one": entry},

@@ -366,7 +366,7 @@ def test_native_zha_websocket_identity_has_one_fixed_read_and_no_radio_commands(
     class Client:
         def ws_connect(self,url,**kwargs):
             assert url=="ws://supervisor/core/websocket"
-            assert kwargs=={"headers":{"Authorization":"Bearer synthetic"},"max_msg_size":1024*1024}
+            assert kwargs=={"headers":{"Authorization":"Bearer synthetic"},"max_msg_size":4*1024*1024}
             return Socket()
     observed=asyncio.run(mod.read_coordinator("synthetic",Client()))
     if failure is None:
@@ -504,3 +504,18 @@ def test_addon_reuses_only_bound_durable_enrollment_pin():
         assert care.pinned_policy_key({}, {**state, **changes}) == ""
     # A key supplied in an ordinary poll is never a pin source.
     assert care.pinned_policy_key({}, {**state, "policy_trust": {"public_key": public}}) == ""
+
+
+def test_idle_coordinator_evidence_uses_both_clocks_and_never_reuses_a_session(monkeypatch):
+    import care_runtime as runtime
+    now = 1700000000
+    monkeypatch.setattr(runtime.time, "time", lambda: now)
+    edge = {"observed_at": now - 59, "session": None}
+    cached = {"at": 100, "commissioning": edge}
+    assert runtime._coordinator_current(cached, 159.99)
+    assert not runtime._coordinator_current(cached, 160)
+    assert not runtime._coordinator_current(cached, 99)
+    for stale in (None, False, "old", now - 60, now + 1):
+        assert not runtime._coordinator_current({**cached, "commissioning": {"observed_at": stale}}, 101)
+    edge["session"] = {"phase": "closed"}
+    assert not runtime._coordinator_current(cached, 101)

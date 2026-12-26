@@ -444,6 +444,19 @@ def commissioning_current(agent, cfg, expected) -> bool:
     return False
 
 
+# Hub accepts 90 s ZHA observations. Reserve 30 s for clock skew and transport.
+# Keep the heavier maintenance, mesh and weather scans on their own cadence.
+def _coordinator_current(cached: dict[str, Any], now_mono: float) -> bool:
+    edge = cached.get("commissioning")
+    if not isinstance(edge, dict) or edge.get("session") is not None:
+        return False
+    observed = edge.get("observed_at")
+    stored = cached.get("at")
+    return (type(observed) is int and type(stored) in (float, int)
+            and 0 <= now_mono - stored < 60.0
+            and 0 <= time.time() - observed < 60.0)
+
+
 def _storage_stamp(cfg: Path) -> tuple[int, int, int]:
     stamps = []
     for name in ("core.config_entries", "core.device_registry", "core.entity_registry"):
@@ -508,6 +521,7 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
                 state.get("installation_id"),
                 state.get("generation"),
                 state.get("selection_revision"),
+                state.get("selection_hash"),
                 bool(local_writes),
                 bool(options.get("auto_update")),
                 bool(options.get("auto_heal_bridges")),
@@ -515,29 +529,38 @@ async def poll_entries(agent: Any, token: str, cfg: Path, session: Any, poll_cac
             stamp = _storage_stamp(cfg) if poll_cache is not None else None
             cached = poll_cache.get("entries", {}).get(cache_key) if poll_cache is not None else None
             now_mono = time.monotonic()
-            if (
+            reuse = (
                 cached is not None
                 and not active_work
                 and cached.get("stamp") == stamp
-                and now_mono - cached.get("at", 0.0) < 600.0
-            ):
+                and 0 <= now_mono - cached["full_at"] < 600.0
+            )
+            if reuse:
                 maintenance_edge = cached["maintenance_edge"]
-                commissioning = cached["commissioning"]
                 mesh_health = cached.get("mesh_health")
                 env_context = cached.get("env_context")
             else:
                 maintenance_edge = await asyncio.to_thread(care_maintenance.observe, agent, token, cfg, entry, state, options, maintenance_journal)
+                env_context = await asyncio.to_thread(care_mesh.read_env_context, agent, token, cfg)
+
+            if reuse and _coordinator_current(cached, time.monotonic()):
+                commissioning = cached["commissioning"]
+            else:
+                # A new timestamp requires a fresh native read. A failed read must
+                # withdraw readiness instead of reviving an old coordinator.
+                started = time.monotonic()
                 entries_code, live_entries = await asyncio.to_thread(agent.api_call, token, "GET", "config/config_entries/entry")
                 has_loaded_zha = entries_code == 200 and isinstance(live_entries, list) and any(
                     isinstance(x, dict) and x.get("domain") == "zha" and x.get("state") == "loaded" for x in live_entries)
                 zha_rows = await care_commissioning.read_zha_devices(token, session) if has_loaded_zha else None
                 native_coordinator = care_commissioning.coordinator_from_native_devices(zha_rows) if zha_rows is not None else None
-                mesh_health = care_mesh.summarize_zha_devices(zha_rows, cfg) if zha_rows is not None else None
-                env_context = await asyncio.to_thread(care_mesh.read_env_context, agent, token, cfg)
                 commissioning = care_commissioning.edge(cfg, live_entries if entries_code == 200 else [], state, journal, native_coordinator)
+                if not reuse:
+                    mesh_health = care_mesh.summarize_zha_devices(zha_rows, cfg) if zha_rows is not None else None
                 if poll_cache is not None:
                     poll_cache.setdefault("entries", {})[cache_key] = {
-                        "at": now_mono,
+                        "at": started,
+                        "full_at": cached["full_at"] if reuse else now_mono,
                         "stamp": stamp,
                         "maintenance_edge": maintenance_edge,
                         "commissioning": commissioning,
